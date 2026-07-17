@@ -228,6 +228,19 @@ def load_for_lgn(seed: int = 42, batch_size: int = 128, info_path: str = "saved_
     return Loaders(train=train_loader, val=None, test=test_loader), None, None, 2, _in_dim(numeric_encoding)
 
 
+def fit_tree_cat_encoder():
+    """The OneHotEncoder load_for_trees fits for the nominal categorical
+    columns, factored out so robustness/tree_verifier.py's adult_layout can
+    consume this SAME fitted encoder (same train_samples, same fit call)
+    instead of independently re-fitting a copy-pasted duplicate that could
+    silently drift out of sync (see that module's docstring)."""
+    train_samples = _read_file("adult.data")
+    X_cat = np.array([[s[_ATTR_IDX[a]] for a in _TREE_CAT] for s in train_samples])
+    enc = OneHotEncoder(handle_unknown="ignore", sparse_output=False)
+    enc.fit(X_cat)
+    return enc
+
+
 def load_for_trees(seed: int = 42, feature_encoding: str = "ordinal"):
     """seed is accepted for API compatibility but does not affect the split.
 
@@ -254,8 +267,7 @@ def load_for_trees(seed: int = 42, feature_encoding: str = "ordinal"):
     X_tr_num, X_tr_cat = _make_X(train_samples)
     X_te_num, X_te_cat = _make_X(test_samples)
 
-    enc = OneHotEncoder(handle_unknown="ignore", sparse_output=False)
-    enc.fit(X_tr_cat)
+    enc = fit_tree_cat_encoder()
 
     X_train = np.hstack([X_tr_num, enc.transform(X_tr_cat)])
     X_test  = np.hstack([X_te_num, enc.transform(X_te_cat)])

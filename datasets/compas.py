@@ -162,6 +162,26 @@ def load_for_lgn(seed: int = 42, batch_size: int = 128,
     return loaders, None, None, 3, _in_dim(numeric_encoding, cat_map)
 
 
+def fit_tree_cat_encoder(seed: int):
+    """The OneHotEncoder load_for_trees fits for the nominal columns (train
+    split at THIS seed), factored out so robustness/tree_verifier.py's
+    compas_layout can consume this SAME fitted encoder instead of
+    independently re-fitting a copy-pasted duplicate that could silently
+    drift out of sync (see that module's docstring). compas's split is
+    seed-dependent (unlike adult/breast_cancer), so this must be re-fit per
+    seed, same as load_for_trees itself."""
+    df = _download()
+    y = df["ScoreText"].map(_LABEL_MAP).values
+    X_num = df[[_ORDERED]].values.astype(float)
+    X_nom_str = df[_NOMINAL].astype(str).values
+    (_, _, X_nom_tr, _, _, _) = train_test_split(
+        X_num, X_nom_str, y, test_size=0.2, random_state=seed, stratify=y
+    )
+    enc = OneHotEncoder(handle_unknown="ignore", sparse_output=False)
+    enc.fit(X_nom_tr)
+    return enc
+
+
 def load_for_trees(seed: int = 42):
     df = _download()
     y = df["ScoreText"].map(_LABEL_MAP).values
@@ -175,8 +195,7 @@ def load_for_trees(seed: int = 42):
         X_num, X_nom_str, y, test_size=0.2, random_state=seed, stratify=y
     )
 
-    enc = OneHotEncoder(handle_unknown="ignore", sparse_output=False)
-    enc.fit(X_nom_tr)
+    enc = fit_tree_cat_encoder(seed)
 
     X_train = np.hstack([X_num_tr, enc.transform(X_nom_tr)])
     X_test  = np.hstack([X_num_te, enc.transform(X_nom_te)])

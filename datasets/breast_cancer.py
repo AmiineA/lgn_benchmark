@@ -154,6 +154,22 @@ def load_for_lgn(seed: int = 42, batch_size: int = 128,
     return loaders, None, None, 2, _in_dim(numeric_encoding)
 
 
+def fit_tree_cat_encoder():
+    """The OneHotEncoder load_for_trees fits for the nominal columns (train
+    split only, fixed random_state=0), factored out so
+    robustness/tree_verifier.py's breast_cancer_layout can consume this
+    SAME fitted encoder instead of independently re-fitting a copy-pasted
+    duplicate that could silently drift out of sync (see that module's
+    docstring)."""
+    df = _download()
+    y = df["label"].map(_LABEL_MAP).values
+    X_nominal_str = df[_NOMINAL].astype(str).values
+    X_nom_tr, _, _, _ = train_test_split(X_nominal_str, y, test_size=0.25, random_state=0)
+    enc = OneHotEncoder(handle_unknown="ignore", sparse_output=False)
+    enc.fit(X_nom_tr)
+    return enc
+
+
 def load_for_trees(seed: int = 42):
     """Ordered features -> integer bucket index (correct semantic order, not
     alphabetical). Nominal features -> one-hot (fit on train only).
@@ -179,8 +195,7 @@ def load_for_trees(seed: int = 42):
         test_size=0.25, random_state=0
     )
 
-    enc = OneHotEncoder(handle_unknown="ignore", sparse_output=False)
-    enc.fit(X_nom_tr)
+    enc = fit_tree_cat_encoder()
 
     X_train = np.hstack([X_ord_tr, enc.transform(X_nom_tr)])
     X_test  = np.hstack([X_ord_te, enc.transform(X_nom_te)])

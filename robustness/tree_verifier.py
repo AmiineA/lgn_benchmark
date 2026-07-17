@@ -148,20 +148,18 @@ def _cat_blocks_from_categories(names, categories_list, start):
 
 def adult_layout(seed=0):
     """Must stay in sync with datasets.adult.load_for_trees: same TREE_NUM
-    bucket functions, same TREE_CAT columns, same OneHotEncoder fit on
-    adult.data (train split) only."""
-    from datasets.adult import _BUCKET_FN, _TREE_NUM, _TREE_CAT, _ATTR_IDX, _read_file
-    from sklearn.preprocessing import OneHotEncoder
+    bucket functions, same TREE_CAT columns. Consumes
+    datasets.adult.fit_tree_cat_encoder directly (the SAME fitted encoder
+    load_for_trees itself uses) rather than re-fitting an independent copy,
+    so the two can never silently drift apart."""
+    from datasets.adult import _BUCKET_FN, _TREE_NUM, _TREE_CAT, fit_tree_cat_encoder
 
     numeric = []
     for i, name in enumerate(_TREE_NUM):
         _, n_buckets = _BUCKET_FN[name]
         numeric.append(NumericFeature(name, i, n_buckets))
 
-    train_samples = _read_file("adult.data")
-    X_cat = np.array([[s[_ATTR_IDX[a]] for a in _TREE_CAT] for s in train_samples])
-    enc = OneHotEncoder(handle_unknown="ignore", sparse_output=False)
-    enc.fit(X_cat)
+    enc = fit_tree_cat_encoder()
     cat_blocks = _cat_blocks_from_categories(_TREE_CAT, enc.categories_, start=len(_TREE_NUM))
 
     return numeric, cat_blocks
@@ -169,20 +167,15 @@ def adult_layout(seed=0):
 
 def breast_cancer_layout(seed=0):
     """Must stay in sync with datasets.breast_cancer.load_for_trees: same
-    _ORDERED bucket positions, same _NOMINAL OneHotEncoder fit with
-    test_size=0.25, random_state=0."""
-    from datasets.breast_cancer import _ATTRIBUTES, _ORDERED, _NOMINAL, _download, _LABEL_MAP
-    from sklearn.preprocessing import OneHotEncoder
-    from sklearn.model_selection import train_test_split
+    _ORDERED bucket positions. Consumes
+    datasets.breast_cancer.fit_tree_cat_encoder directly (the SAME fitted
+    encoder load_for_trees itself uses) rather than re-fitting an
+    independent copy, so the two can never silently drift apart."""
+    from datasets.breast_cancer import _ATTRIBUTES, _ORDERED, _NOMINAL, fit_tree_cat_encoder
 
     numeric = [NumericFeature(name, i, len(_ATTRIBUTES[name])) for i, name in enumerate(_ORDERED)]
 
-    df = _download()
-    y = df["label"].map(_LABEL_MAP).values
-    X_nominal_str = df[_NOMINAL].astype(str).values
-    X_nom_tr, _, _, _ = train_test_split(X_nominal_str, y, test_size=0.25, random_state=0)
-    enc = OneHotEncoder(handle_unknown="ignore", sparse_output=False)
-    enc.fit(X_nom_tr)
+    enc = fit_tree_cat_encoder()
     cat_blocks = _cat_blocks_from_categories(_NOMINAL, enc.categories_, start=len(_ORDERED))
 
     return numeric, cat_blocks
@@ -193,14 +186,14 @@ def compas_layout(seed=0):
     compas's categorical one-hot encoder is fit on a SEED-DEPENDENT split
     (datasets.compas.load_for_trees uses train_test_split(..., random_state=
     seed), unlike adult's fixed UCI split or breast_cancer's hardcoded
-    random_state=0) -- so, unlike the other layouts, this one must be rebuilt
-    per seed to guarantee its one-hot block boundaries match the actual X
-    returned by load_for_trees(seed=seed). Must stay in sync with
-    datasets.compas.load_for_trees's split parameters.
+    random_state=0) -- so, unlike those two, this one must be rebuilt per
+    seed to guarantee its one-hot block boundaries match the actual X
+    returned by load_for_trees(seed=seed). Consumes
+    datasets.compas.fit_tree_cat_encoder(seed) directly (the SAME fitted
+    encoder load_for_trees itself uses) rather than re-fitting an
+    independent copy, so the two can never silently drift apart.
     """
-    from datasets.compas import _ORDERED, _NOMINAL, _download
-    from sklearn.preprocessing import OneHotEncoder
-    from sklearn.model_selection import train_test_split
+    from datasets.compas import _ORDERED, _NOMINAL, _download, fit_tree_cat_encoder
 
     df = _download()
     # RecSupervisionLevel's raw integer code (1-4) already IS the correct
@@ -210,13 +203,7 @@ def compas_layout(seed=0):
     values = sorted(float(v) for v in df[_ORDERED].unique())
     numeric = [NumericFeature(_ORDERED, index=0, n_buckets=len(values), values=values)]
 
-    X_nom_str = df[_NOMINAL].astype(str).values
-    y = df["ScoreText"].map({"Low": 0, "Medium": 1, "High": 2}).values
-    X_nom_tr, _, _, _ = train_test_split(
-        X_nom_str, y, test_size=0.2, random_state=seed, stratify=y
-    )
-    enc = OneHotEncoder(handle_unknown="ignore", sparse_output=False)
-    enc.fit(X_nom_tr)
+    enc = fit_tree_cat_encoder(seed)
     cat_blocks = _cat_blocks_from_categories(_NOMINAL, enc.categories_, start=1)
 
     return numeric, cat_blocks
