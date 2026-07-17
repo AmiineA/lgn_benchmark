@@ -98,10 +98,17 @@ def _train(clf, X_train, y_train):
 _N_TIMING_REPS = 20
 
 
-def _infer(clf, X_test):
+def _infer(clf, X_test, time_inference=True):
     # Force single-threaded prediction for the TIMING measurement only (see
     # module docstring) -- RandomForestClassifier is the only model type
     # here whose n_jobs isn't already 1.
+    if not time_inference:
+        # Caller only wants the fitted classifier (e.g. robustness_trees.py
+        # falling back to a from-scratch train because no persisted
+        # *_models.joblib was found) -- skip the _N_TIMING_REPS extra
+        # predict() passes entirely rather than measuring a latency no one
+        # will read.
+        return clf.predict(X_test), None
     orig_n_jobs = getattr(clf, "n_jobs", None)
     if orig_n_jobs is not None and orig_n_jobs != 1:
         clf.n_jobs = 1
@@ -131,11 +138,16 @@ def _count_params(name, clf):
 def train_all_models(X_train, X_test, y_train, y_test, seed: int,
                      dt_max_leaf_nodes: int = 50,
                      rf_tuned_kwargs: dict = None,
-                     xgb_tuned_kwargs: dict = None) -> dict:
+                     xgb_tuned_kwargs: dict = None,
+                     time_inference: bool = True) -> dict:
     """Train DT/RF/XGBoost and return results dict. Does not write any files.
     The "_tuned" variants only appear when kwargs are actually supplied for
     this dataset -- no silent fallback to a generic default for datasets
-    with no tuning entry of their own."""
+    with no tuning entry of their own. time_inference=False skips _infer's
+    _N_TIMING_REPS latency measurement entirely (infer_time_per_sample_ns
+    comes back None) for a caller that only wants the fitted classifiers,
+    e.g. robustness_trees.py's from-scratch fallback when no persisted
+    *_models.joblib was found."""
     models = {
         "decision_tree": DecisionTreeClassifier(random_state=seed,
                                                  max_leaf_nodes=dt_max_leaf_nodes),
@@ -153,15 +165,15 @@ def train_all_models(X_train, X_test, y_train, y_test, seed: int,
     results = {}
     for name, clf in models.items():
         clf, train_time = _train(clf, X_train, y_train)
-        preds, infer_time = _infer(clf, X_test)
+        preds, infer_time = _infer(clf, X_test, time_inference=time_inference)
         acc = accuracy_score(y_test, preds)
         n_params = _count_params(name, clf)
-        infer_ns = infer_time / n_test * 1e9
+        infer_ns = (infer_time / n_test * 1e9) if infer_time is not None else None
         results[name] = {
             "clf":                       clf,
             "test_acc":                  round(acc, 6),
             "train_time_s":              round(train_time, 4),
-            "infer_time_per_sample_ns":  round(infer_ns, 2),
+            "infer_time_per_sample_ns":  round(infer_ns, 2) if infer_ns is not None else None,
             "n_params":                  n_params,
         }
     return results

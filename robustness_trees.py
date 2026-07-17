@@ -28,11 +28,14 @@ intersection, and attacks every model on the SAME points -- so the reported
 per-model means are directly comparable, not each computed on a different,
 model-specific correctly-classified subset.
 
---models-path: by default this CLI retrains DT/RF/XGB from scratch (fast for
-these small models, but wasteful across repeated robustness runs against the
-same trained models). Pass the *_models.joblib path train_trees.py already
-saves alongside its own JSON summary to load already-fitted classifiers
-instead of retraining.
+Model loading: by default this CLI looks for a *_models.joblib file
+train_trees.py would have already saved for this exact --dataset/--seed
+(under --models-dir, default "saved_models") and loads it instead of
+retraining DT/RF/XGB from scratch -- retraining is fast for these small
+models, but wasteful across repeated robustness runs against the same
+trained models. Falls back to retraining (and prints a note saying so) if
+no matching file is found. --models-path overrides this entirely with an
+explicit joblib path.
 
 `compas` (3-class) uses the pairwise class-decomposition in
 robustness/multiclass.py automatically -- dtai-veritas's SMT Verifier is
@@ -54,7 +57,7 @@ import importlib
 
 import numpy as np
 
-from train_trees import train_all_models, _DT_MAX_LEAVES, _TUNED_KWARGS
+from train_trees import train_all_models, _DT_MAX_LEAVES, _TUNED_KWARGS, _json_stem, _count_params
 from robustness.variant_a import compute_rob_inf
 from robustness.variant_b import compute_rob_l0
 from robustness.sampling import intersect_correctly_classified, select_sample_indices
@@ -109,8 +112,17 @@ def main():
                              "necessarily slower in practice).")
     parser.add_argument("--models-path", type=str, default=None,
                         help="Path to a *_models.joblib file saved by train_trees.py -- "
-                             "loads already-fitted classifiers instead of retraining. "
-                             "Must have been trained on the same --dataset/--seed.")
+                             "loads already-fitted classifiers instead of retraining or "
+                             "auto-discovering one under --models-dir. Must have been "
+                             "trained on the same --dataset/--seed.")
+    parser.add_argument("--models-dir", type=str, default="saved_models",
+                        help="Where to look for an already-trained *_models.joblib file "
+                             "(train_trees.py's own --out default) before retraining -- "
+                             "see module docstring. Ignored if --models-path is given.")
+    parser.add_argument("--force-retrain", action="store_true",
+                        help="Skip auto-discovery under --models-dir and always retrain "
+                             "DT/RF/XGB from scratch, even if a matching *_models.joblib "
+                             "file exists.")
     args = parser.parse_args()
 
     ds_mod = importlib.import_module(f"datasets.{args.dataset}")
@@ -118,11 +130,18 @@ def main():
     X_train, X_test, y_train, y_test = ds_mod.load_for_trees(seed=args.seed)
     print(f"  train={X_train.shape}, test={X_test.shape}")
 
-    if args.models_path:
+    auto_models_path = os.path.join(
+        args.models_dir, args.dataset,
+        f"{_json_stem(args.dataset, _FEATURE_ENCODING, args.seed)}_models.joblib",
+    )
+    models_path = args.models_path or (
+        auto_models_path if (not args.force_retrain and os.path.exists(auto_models_path)) else None
+    )
+
+    if models_path:
         import joblib
-        from train_trees import _count_params
         from sklearn.metrics import accuracy_score
-        loaded = joblib.load(args.models_path)
+        loaded = joblib.load(models_path)
         results = {}
         for name, clf in loaded.items():
             preds = clf.predict(X_test)
@@ -131,14 +150,18 @@ def main():
                 "test_acc": round(float(accuracy_score(y_test, preds)), 6),
                 "n_params": _count_params(name, clf),
             }
-        print(f"  Loaded {len(results)} fitted models from {args.models_path}")
+        print(f"  Loaded {len(results)} fitted models from {models_path}")
     else:
+        if not args.force_retrain:
+            print(f"  No trained models found at {auto_models_path} -- retraining from "
+                  f"scratch (run train_trees.py first to persist and reuse them next time).")
         dt_max_leaves = _DT_MAX_LEAVES.get(args.dataset, 50)
         tuned = _TUNED_KWARGS.get(args.dataset, {})
         results = train_all_models(X_train, X_test, y_train, y_test, args.seed,
                                    dt_max_leaf_nodes=dt_max_leaves,
                                    rf_tuned_kwargs=tuned.get("rf"),
-                                   xgb_tuned_kwargs=tuned.get("xgb"))
+                                   xgb_tuned_kwargs=tuned.get("xgb"),
+                                   time_inference=False)
 
     out_dir = os.path.join(args.out, args.dataset)
     os.makedirs(out_dir, exist_ok=True)
