@@ -4,4 +4,4 @@ numpy>=1.24
 pandas>=2.0
 tqdm
 torch>=2.0
-dtai-veritas
+dtai-veritas==0.2.3

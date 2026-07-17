@@ -115,9 +115,23 @@ class CachedLgnCircuit:
     (GroupSum computes all C classes' outputs from the SAME circuit, so
     there's no per-direction or per-pair rebuild -- only the temporary
     "which two chunks are compared" constraint changes per query).
+
+    numeric_specs (optional): if given, each numeric feature's domain
+    constraint (numeric_domain_constraint -- "these bits form a valid
+    bucket encoding", a property of the LAYOUT alone, never of any
+    particular attacked point) is asserted into the solver PERMANENTLY
+    here, once per model, instead of being rebuilt and re-passed as a
+    temporary assumption on every single binary-search step/query (Variant
+    A) or every attacked point (Variant B) -- see numeric_popcount below and
+    robustness/variant_a.py/variant_b.py's per-query constraint lists, which
+    no longer need to include it once the circuit was built this way.
+    Categorical blocks are NOT similarly hoistable: cat_domain_constraint's
+    all-zero-if-original-was-all-zero exception (see that function's
+    docstring) genuinely depends on the specific attacked point's original
+    bits, not just the layout, so it must stay a per-point constraint.
     """
 
-    def __init__(self, model, input_size, base_timeout_s=5.0):
+    def __init__(self, model, input_size, base_timeout_s=5.0, numeric_specs=None):
         self.input_size = input_size
         self.input_vars = [z3.Bool(f"x_{i}") for i in range(input_size)]
         self.class_chunks, gate_constraints = encode_lgn_circuit(model, self.input_vars)
@@ -125,11 +139,41 @@ class CachedLgnCircuit:
         self.solver.set("timeout", max(1, int(base_timeout_s * 1000)))
         self.solver.add(*gate_constraints)
 
+        # Precomputed once: the C per-class popcount expressions (used by
+        # every flip_constraint/single query) and, if numeric_specs was
+        # given, one popcount expression per numeric feature (used by
+        # Variant A's numeric_budget_constraint every search step) -- both
+        # are pure functions of the fixed circuit/layout, never of a query.
+        self._class_popcounts = [
+            z3.Sum([z3.If(g, 1, 0) for g in chunk]) for chunk in self.class_chunks
+        ]
+        self._numeric_popcounts = {}
+        self._numeric_domain_asserted = set()
+        if numeric_specs:
+            for feat in numeric_specs:
+                self.solver.add(numeric_domain_constraint(self, feat))
+                self._numeric_domain_asserted.add(feat.name)
+                bits = _bits_of(self, feat.start, feat.width)
+                self._numeric_popcounts[feat.name] = z3.Sum([z3.If(b, 1, 0) for b in bits])
+
     def xvar(self, i):
         return self.input_vars[i]
 
     def popcount(self, class_idx):
-        return z3.Sum([z3.If(g, 1, 0) for g in self.class_chunks[class_idx]])
+        return self._class_popcounts[class_idx]
+
+    def numeric_popcount(self, feat):
+        """Cached per-feature popcount expression when this circuit was
+        built with numeric_specs (see __init__); otherwise computed fresh
+        (safe fallback for a circuit built without a layout)."""
+        cached = self._numeric_popcounts.get(feat.name)
+        if cached is not None:
+            return cached
+        bits = _bits_of(self, feat.start, feat.width)
+        return z3.Sum([z3.If(b, 1, 0) for b in bits])
+
+    def numeric_domain_already_asserted(self, feat_name):
+        return feat_name in self._numeric_domain_asserted
 
     def check(self, constraints, timeout_s):
         # Z3 interprets a "timeout" param of exactly 0 as UNBOUNDED, not
@@ -392,7 +436,11 @@ def numeric_domain_constraint(circuit, feat: NumericBitSpec):
 
 
 def numeric_popcount(circuit, feat: NumericBitSpec):
-    return z3.Sum([z3.If(b, 1, 0) for b in _bits_of(circuit, feat.start, feat.width)])
+    """Module-level wrapper kept for call-site compatibility
+    (robustness/variant_a.py); delegates to CachedLgnCircuit's own cached
+    per-feature popcount (see that class's docstring) instead of rebuilding
+    the z3.Sum expression on every call."""
+    return circuit.numeric_popcount(feat)
 
 
 def cat_pin_constraint(circuit, block: CatBitSpec, example):

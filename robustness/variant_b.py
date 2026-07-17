@@ -348,6 +348,14 @@ def _all_blocks_lgn(numeric_specs, cat_specs, example):
 
 def _block_domain_constraint_lgn(circuit, block):
     if block["kind"] == "numeric":
+        # Already asserted PERMANENTLY in CachedLgnCircuit.__init__ when the
+        # circuit was built with numeric_specs (see that class's docstring
+        # and item 2.1) -- re-adding it here would just waste formula-
+        # construction time on an already-true fact. Falls back to building
+        # it fresh (still correct, just not free) for a circuit that wasn't
+        # given numeric_specs at construction time.
+        if circuit.numeric_domain_already_asserted(block["spec"].name):
+            return z3.BoolVal(True)
         return numeric_domain_constraint(circuit, block["spec"])
     return cat_domain_constraint(circuit, block["spec"], orig=block["orig"])
 
@@ -458,7 +466,7 @@ def compute_rob_l0_lgn(dataset, model, meta, X_test_bits, y_test, n_classes=2,
     correct_idx = np.where(preds == y_test)[0]
     chosen, skipped_incorrect = select_sample_indices(correct_idx, n_samples, seed, sample_indices)
 
-    circuit = CachedLgnCircuit(model, in_dim, base_timeout_s=per_query_timeout)
+    circuit = CachedLgnCircuit(model, in_dim, base_timeout_s=per_query_timeout, numeric_specs=numeric_specs)
 
     per_sample = []
     for i in chosen:

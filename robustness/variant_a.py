@@ -392,7 +392,13 @@ class LgnVariantASearch:
     def _constraints_at(self, budget_t):
         cs = []
         for feat in self.numeric_specs:
-            cs.append(numeric_domain_constraint(self.circuit, feat))
+            # numeric_domain_constraint is asserted PERMANENTLY once in
+            # CachedLgnCircuit.__init__ when built with numeric_specs (see
+            # item 2.1 / that class's docstring), since it depends only on
+            # the layout, never on budget_t -- only re-added here as a
+            # fallback for a circuit that wasn't given numeric_specs.
+            if not self.circuit.numeric_domain_already_asserted(feat.name):
+                cs.append(numeric_domain_constraint(self.circuit, feat))
             orig_pc = _orig_popcount(self.example, feat)
             w = self.weights[feat.name]
             cs.append(numeric_budget_constraint(self.circuit, feat, orig_pc, w, budget_t))
@@ -475,7 +481,11 @@ def single_query_at_budget_lgn(circuit, model, in_dim, example_bits, pred_class,
     example = np.asarray(example_bits, dtype=np.float64)
     cs = []
     for feat in numeric_specs:
-        cs.append(numeric_domain_constraint(circuit, feat))
+        # numeric_domain_constraint is asserted PERMANENTLY once in
+        # CachedLgnCircuit.__init__ when built with numeric_specs (see item
+        # 2.1) -- only re-added here as a fallback otherwise.
+        if not circuit.numeric_domain_already_asserted(feat.name):
+            cs.append(numeric_domain_constraint(circuit, feat))
         orig_pc = _orig_popcount(example, feat)
         w = weights[feat.name]
         cs.append(numeric_budget_constraint(circuit, feat, orig_pc, w, budget_t))
@@ -568,7 +578,7 @@ def compute_rob_inf_lgn(dataset, model, meta, X_test_bits, y_test,
     correct_idx = np.where(preds == y_test)[0]
     chosen, skipped_incorrect = select_sample_indices(correct_idx, n_samples, seed, sample_indices)
 
-    circuit = CachedLgnCircuit(model, in_dim, base_timeout_s=max_time)
+    circuit = CachedLgnCircuit(model, in_dim, base_timeout_s=max_time, numeric_specs=numeric_specs)
 
     per_sample = []
     for i in chosen:
