@@ -146,12 +146,10 @@ def cache_lgn_loader(fn):
 def thermometer_bits(bucket_idx: np.ndarray, n_bins: int) -> np.ndarray:
     """bucket_idx: (n_samples,) int array in [0, n_bins-1]. Returns
     (n_samples, n_bins-1) cumulative bits: bucket 0 -> all zeros, bucket
-    n_bins-1 -> all ones. No bit is constant across all bucket values."""
+    n_bins-1 -> all ones. No bit is constant across all bucket values.
+    Fully vectorized (broadcast comparison, no per-bin Python loop)."""
     bucket_idx = np.asarray(bucket_idx)
-    bits = np.zeros((len(bucket_idx), n_bins - 1), dtype=np.float32)
-    for b in range(n_bins - 1):
-        bits[:, b] = bucket_idx > b
-    return bits
+    return (bucket_idx[:, None] > np.arange(n_bins - 1)).astype(np.float32)
 
 
 def onehot_bits(bucket_idx: np.ndarray, n_bins: int) -> np.ndarray:
