@@ -1,0 +1,19 @@
+{
+  "model": "lgn",
+  "dataset": "adult",
+  "k": 256,
+  "l": 5,
+  "tau": 13.333,
+  "numeric_encoding": "onehot",
+  "seed": 0,
+  "num_iterations": 60400,
+  "batch_size": 100,
+  "learning_rate": 0.01,
+  "weight_decay": 0.0,
+  "grad_factor": 1.0,
+  "in_dim": 116,
+  "C": 2,
+  "train_time_s": 362.0732,
+  "infer_time_per_sample_ns": 46.4475,
+  "test_acc": 0.850266
+}

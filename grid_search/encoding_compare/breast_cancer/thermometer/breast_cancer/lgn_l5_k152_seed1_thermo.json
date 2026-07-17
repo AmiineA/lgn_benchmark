@@ -1,0 +1,19 @@
+{
+  "model": "lgn",
+  "dataset": "breast_cancer",
+  "k": 152,
+  "l": 5,
+  "tau": 28.8,
+  "numeric_encoding": "thermometer",
+  "seed": 1,
+  "num_iterations": 600,
+  "batch_size": 100,
+  "learning_rate": 0.01,
+  "weight_decay": 0.0,
+  "grad_factor": 1.0,
+  "in_dim": 47,
+  "C": 2,
+  "train_time_s": 3.25,
+  "infer_time_per_sample_ns": 99.9999,
+  "test_acc": 0.714286
+}

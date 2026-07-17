@@ -1,0 +1,19 @@
+{
+  "model": "lgn",
+  "dataset": "diabetes",
+  "k": 240,
+  "l": 5,
+  "tau": 36.1,
+  "numeric_encoding": "onehot",
+  "seed": 5,
+  "num_iterations": 1400,
+  "batch_size": 100,
+  "learning_rate": 0.01,
+  "weight_decay": 0.0,
+  "grad_factor": 1.0,
+  "in_dim": 80,
+  "C": 2,
+  "train_time_s": 7.5432,
+  "infer_time_per_sample_ns": 68.1819,
+  "test_acc": 0.727273
+}

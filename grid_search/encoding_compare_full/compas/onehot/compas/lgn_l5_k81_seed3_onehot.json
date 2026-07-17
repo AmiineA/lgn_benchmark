@@ -1,0 +1,19 @@
+{
+  "model": "lgn",
+  "dataset": "compas",
+  "k": 81,
+  "l": 5,
+  "tau": 5.2,
+  "numeric_encoding": "onehot",
+  "seed": 3,
+  "num_iterations": 97400,
+  "batch_size": 100,
+  "learning_rate": 0.01,
+  "weight_decay": 0.0,
+  "grad_factor": 1.0,
+  "in_dim": 27,
+  "C": 3,
+  "train_time_s": 359.1126,
+  "infer_time_per_sample_ns": 15.7172,
+  "test_acc": 0.824424
+}

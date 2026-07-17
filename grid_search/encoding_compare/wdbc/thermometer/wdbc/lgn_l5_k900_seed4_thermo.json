@@ -1,0 +1,19 @@
+{
+  "model": "lgn",
+  "dataset": "wdbc",
+  "k": 900,
+  "l": 5,
+  "tau": 6.4,
+  "numeric_encoding": "thermometer",
+  "seed": 4,
+  "num_iterations": 1000,
+  "batch_size": 100,
+  "learning_rate": 0.01,
+  "weight_decay": 0.0,
+  "grad_factor": 1.0,
+  "in_dim": 270,
+  "C": 2,
+  "train_time_s": 5.5088,
+  "infer_time_per_sample_ns": 163.1579,
+  "test_acc": 0.982456
+}

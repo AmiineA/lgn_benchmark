@@ -1,0 +1,19 @@
+{
+  "model": "lgn",
+  "dataset": "wdbc",
+  "k": 900,
+  "l": 5,
+  "tau": 6.4,
+  "numeric_encoding": "onehot",
+  "seed": 8,
+  "num_iterations": 1000,
+  "batch_size": 100,
+  "learning_rate": 0.01,
+  "weight_decay": 0.0,
+  "grad_factor": 1.0,
+  "in_dim": 300,
+  "C": 2,
+  "train_time_s": 5.6463,
+  "infer_time_per_sample_ns": 176.3159,
+  "test_acc": 0.973684
+}

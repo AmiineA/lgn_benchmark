@@ -1,0 +1,19 @@
+{
+  "model": "lgn",
+  "dataset": "compas",
+  "k": 81,
+  "l": 5,
+  "tau": 5.2,
+  "numeric_encoding": "thermometer",
+  "seed": 6,
+  "num_iterations": 97400,
+  "batch_size": 100,
+  "learning_rate": 0.01,
+  "weight_decay": 0.0,
+  "grad_factor": 1.0,
+  "in_dim": 26,
+  "C": 3,
+  "train_time_s": 350.3581,
+  "infer_time_per_sample_ns": 14.8924,
+  "test_acc": 0.825905
+}
