@@ -118,6 +118,44 @@ def _encode_all(df: pd.DataFrame, cat_map: dict, numeric_encoding: str) -> np.nd
     return np.concatenate(parts, axis=1)
 
 
+def get_lgn_cat_map(seed: int) -> dict:
+    """Train-only nominal vocabulary for LGN encoding, fit on the SAME
+    train split load_for_trees(seed) uses (see fit_tree_cat_encoder) --
+    single source of truth for both load_for_lgn's cat_map (encoding bit
+    width) and robustness.lgn_circuit.lgn_layout's compas branch
+    (verification bit layout), so the two can never independently drift,
+    and so the LGN attacker's categorical domain is the SAME vocabulary the
+    tree attacker's train-fit OneHotEncoder observed -- unlike
+    adult/breast_cancer, compas has no externally-fixed option list to
+    allocate bit width against (its "full vocabulary" is just whatever this
+    particular download's rows happen to contain), so there's no offset-
+    correctness reason to prefer full-data vocabulary over train-only here
+    (contrast robustness/lgn_circuit.py's lgn_layout docstring on adult).
+
+    Always uses the RAW seed (ignoring load_for_lgn's internal
+    max_train_samples/split_seed=0 override for its own grid-search-only
+    subsampling path, see load_for_lgn) -- the point is alignment with
+    load_for_trees(seed)'s own train vocabulary, not with a completely
+    separate grid-search convention.
+
+    RecSupervisionLevel's range (cat_map[_ORDERED]) is intentionally left
+    full-data-derived, unchanged: robustness.tree_verifier.compas_layout's
+    numeric feature also reads its value range from the full download (see
+    that function), so there is no tree/LGN asymmetry to fix there -- this
+    item is scoped to the NOMINAL categorical blocks only.
+    """
+    df = _download()
+    y = df["ScoreText"].map(_LABEL_MAP).values
+    X_num = df[[_ORDERED]].values.astype(float)
+    X_nom_str = df[_NOMINAL].astype(str).values
+    (_, _, X_nom_tr, _, _, _) = train_test_split(
+        X_num, X_nom_str, y, test_size=0.2, random_state=seed, stratify=y
+    )
+    cat_map = {feat: sorted(pd.unique(X_nom_tr[:, i])) for i, feat in enumerate(_NOMINAL)}
+    cat_map[_ORDERED] = sorted(df[_ORDERED].unique())  # [1, 2, 3, 4], full-data range -- see docstring
+    return cat_map
+
+
 def load_for_lgn(seed: int = 42, batch_size: int = 128,
                  info_path: str = "saved_models/compas",
                  numeric_encoding: str = "thermometer",
@@ -132,14 +170,15 @@ def load_for_lgn(seed: int = 42, batch_size: int = 128,
     itself to a constant internal seed (not the `seed` argument), so every
     call with the same max_train_samples returns byte-identical train/test
     data regardless of `seed` -- one fixed subset for the whole grid
-    search, with only model init/order varying across seeds.
+    search, with only model init/order varying across seeds. The nominal
+    vocabulary (get_lgn_cat_map) still uses the raw `seed`, not this
+    override -- see that function's docstring.
     """
     os.makedirs(info_path, exist_ok=True)
     df = _download()
     y = df["ScoreText"].map(_LABEL_MAP).values.astype(np.int64)
 
-    cat_map = {feat: sorted(df[feat].unique()) for feat in _NOMINAL}
-    cat_map[_ORDERED] = sorted(df[_ORDERED].unique())  # [1, 2, 3, 4]
+    cat_map = get_lgn_cat_map(seed)
 
     X = _encode_all(df, cat_map, numeric_encoding)
 

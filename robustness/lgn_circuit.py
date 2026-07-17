@@ -297,18 +297,28 @@ def lgn_layout(dataset, numeric_encoding="thermometer", seed=0, encoding_size=10
         return numeric_specs, cat_specs
 
     elif dataset == "compas":
-        from datasets.compas import _NOMINAL, _ORDERED, _download
+        from datasets.compas import _NOMINAL, _ORDERED, _download, get_lgn_cat_map
         from robustness.tree_verifier import get_layout as get_tree_layout
 
         df = _download()
+        cat_map = get_lgn_cat_map(seed)  # train-only vocabulary -- see that
+        # function's docstring: unlike adult/breast_cancer, compas has no
+        # externally-fixed option list, so its LGN bit width is unified onto
+        # the SAME train-fit vocabulary the tree side uses (this is also
+        # datasets.compas.load_for_lgn's own cat_map, so a checkpoint's
+        # in_dim and this verification-time layout can never disagree).
         _, tree_cat_blocks = get_tree_layout("compas", seed=seed)
         tree_cats_by_name = {b.name: b.categories for b in tree_cat_blocks}
 
         cat_specs = []
         pos = 0
         for attr in _NOMINAL:
-            vocab = sorted(df[attr].unique())
+            vocab = cat_map[attr]
             n = len(vocab)
+            # allowed_positions collapses to "every position" here (vocab
+            # IS the tree-observed vocabulary now, by construction) -- kept
+            # for parity with adult/breast_cancer, not because compas still
+            # needs restricting.
             allowed = _allowed_positions(vocab, tree_cats_by_name.get(attr))
             cat_specs.append(CatBitSpec(attr, pos, n, allowed_positions=allowed))
             pos += n
