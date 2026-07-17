@@ -30,7 +30,13 @@ that budget. Each search therefore reports TWO numbers:
 compute_rob_inf/compute_rob_inf_lgn's headline rob_inf_mean/std are computed
 over upper_sound (witnessed samples only) -- the only value that is
 actually a certified attack distance. rob_inf_mean_optimistic/std_optimistic
-are kept as a secondary, clearly-labeled statistic.
+are kept as a secondary, clearly-labeled statistic. Per-sample
+"timeout_contaminated" (aggregated as n_timeout_contaminated) flags a
+witnessed sample whose OWN upper_optimistic may still have been pulled
+below its upper_sound by an unwitnessed timeout step elsewhere in its
+search -- upper_sound itself is unaffected (it never depends on
+upper_optimistic), but upper_optimistic/std_optimistic should not be read
+as certified for those samples.
 """
 
 import time
@@ -222,6 +228,14 @@ def attack_distance(cached_verifier, predict_fn, x_row, pred_class,
         # -- upper_sound is None, and the true minimal distance could be
         # anywhere >= start_delta (a lower bound only, not a measured value).
         "censored": not witnessed,
+        # timeout_contaminated: this sample IS witnessed (upper_sound is a
+        # real certified distance, unaffected by timeouts), but at least one
+        # z3.unknown/VerifierTimeout also occurred somewhere in its search --
+        # upper_optimistic for this sample may have been pulled below
+        # upper_sound by an unwitnessed timeout step (see module docstring),
+        # so it should not be treated as certified even though the sample as
+        # a whole is witnessed.
+        "timeout_contaminated": witnessed and search.n_timeouts > 0,
         "n_timeouts": search.n_timeouts,
         "search_time_s": search.total_time,
     }
@@ -289,6 +303,7 @@ def _summarize_variant_a(per_sample, y_test, correct_idx, skipped_incorrect):
     search_times = np.array([r["search_time_s"] for r in per_sample])
     n_witnessed = sum(1 for r in per_sample if r["witnessed"])
     n_censored = sum(1 for r in per_sample if r["censored"])
+    n_timeout_contaminated = sum(1 for r in per_sample if r["timeout_contaminated"])
     return {
         "n_samples": len(per_sample),
         "n_correct": int(len(correct_idx)),
@@ -300,6 +315,12 @@ def _summarize_variant_a(per_sample, y_test, correct_idx, skipped_incorrect):
         "max_gap": float(gaps.max()) if len(gaps) else None,
         "n_witnessed": n_witnessed,
         "n_censored": n_censored,
+        # n_unwitnessed is exactly n_censored (every non-witnessed sample IS
+        # censored, and vice versa, see attack_distance/attack_distance_lgn)
+        # -- reported under both names since item 1.1 asks for
+        # n_unwitnessed specifically alongside n_timeout_contaminated.
+        "n_unwitnessed": len(per_sample) - n_witnessed,
+        "n_timeout_contaminated": n_timeout_contaminated,
         "n_timeouts_total": sum(r["n_timeouts"] for r in per_sample),
         "search_time_mean_s": float(search_times.mean()) if len(search_times) else None,
         "skipped_incorrect": skipped_incorrect,
@@ -504,6 +525,7 @@ def attack_distance_lgn(circuit, model, in_dim, example_bits, pred_class, other_
         "n_examples": len(search.generated_examples),
         "witnessed": witnessed,
         "censored": not witnessed,
+        "timeout_contaminated": witnessed and search.n_timeouts > 0,
         "n_timeouts": search.n_timeouts,
         "search_time_s": search.search_time_s,
     }

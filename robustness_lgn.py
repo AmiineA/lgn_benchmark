@@ -154,7 +154,8 @@ def main():
         print(f"  rob_inf_mean={rob_a['rob_inf_mean']:.4f}  rob_inf_std={rob_a['rob_inf_std']:.4f}  "
               f"(sound, witnessed-only; optimistic mean={rob_a['rob_inf_mean_optimistic']:.4f})  "
               f"({rob_a['n_samples']}/{rob_a['n_correct']} correctly-classified points "
-              f"attacked, {rob_a['n_witnessed']} witnessed, {rob_a['n_censored']} censored)")
+              f"attacked, {rob_a['n_witnessed']} witnessed, {rob_a['n_censored']} censored, "
+              f"{rob_a['n_timeout_contaminated']} timeout-contaminated)")
         if rob_a["skipped_incorrect"]:
             print(f"  (skipped requested indices not correctly classified: {rob_a['skipped_incorrect']})")
         summary_a = {

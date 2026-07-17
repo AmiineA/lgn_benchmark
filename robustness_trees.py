@@ -193,7 +193,8 @@ def main():
                       f"(sound, witnessed-only; optimistic mean="
                       f"{rob['rob_inf_mean_optimistic']:.4f})  "
                       f"({rob['n_samples']}/{rob['n_correct']} correctly-classified points "
-                      f"attacked, {rob['n_witnessed']} witnessed, {rob['n_censored']} censored)")
+                      f"attacked, {rob['n_witnessed']} witnessed, {rob['n_censored']} censored, "
+                      f"{rob['n_timeout_contaminated']} timeout-contaminated)")
                 if rob["skipped_incorrect"]:
                     print(f"  (skipped requested indices not correctly classified: "
                           f"{rob['skipped_incorrect']})")
