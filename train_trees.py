@@ -185,6 +185,49 @@ def _json_stem(dataset: str, feature_encoding: str, seed: int) -> str:
     return f"trees_seed{seed}"
 
 
+def load_or_train_models(dataset, seed, X_train, X_test, y_train, y_test, feature_encoding,
+                         models_path=None, models_dir="saved_models", force_retrain=False,
+                         time_inference=True):
+    """Shared model-acquisition logic for every robustness CLI that attacks
+    tree models (robustness_trees.py, run_robustness_paired.py): loads an
+    already-fitted *_models.joblib -- either an explicit --models-path, or
+    one auto-discovered at models_dir/dataset/{_json_stem(...)}_models.joblib
+    (train_trees.py's own default save location/naming) -- instead of
+    retraining DT/RF/XGB from scratch, unless force_retrain is set or no
+    matching file exists (in which case this falls back to training, same
+    as train_trees.py's own CLI). Returns the same shape train_all_models
+    does: dict[name] -> {"clf", "test_acc", "n_params", ...}."""
+    auto_path = os.path.join(models_dir, dataset,
+                             f"{_json_stem(dataset, feature_encoding, seed)}_models.joblib")
+    path = models_path or (auto_path if (not force_retrain and os.path.exists(auto_path)) else None)
+
+    if path:
+        import joblib
+        from sklearn.metrics import accuracy_score
+        loaded = joblib.load(path)
+        results = {}
+        for name, clf in loaded.items():
+            preds = clf.predict(X_test)
+            results[name] = {
+                "clf": clf,
+                "test_acc": round(float(accuracy_score(y_test, preds)), 6),
+                "n_params": _count_params(name, clf),
+            }
+        print(f"  Loaded {len(results)} fitted models from {path}")
+        return results
+
+    if not force_retrain:
+        print(f"  No trained models found at {auto_path} -- retraining from "
+              f"scratch (run train_trees.py first to persist and reuse them next time).")
+    dt_max_leaves = _DT_MAX_LEAVES.get(dataset, 50)
+    tuned = _TUNED_KWARGS.get(dataset, {})
+    return train_all_models(X_train, X_test, y_train, y_test, seed,
+                            dt_max_leaf_nodes=dt_max_leaves,
+                            rf_tuned_kwargs=tuned.get("rf"),
+                            xgb_tuned_kwargs=tuned.get("xgb"),
+                            time_inference=time_inference)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dataset", choices=["adult", "compas", "breast_cancer", "wdbc", "diabetes"], required=True)

@@ -57,7 +57,7 @@ import importlib
 
 import numpy as np
 
-from train_trees import train_all_models, _DT_MAX_LEAVES, _TUNED_KWARGS, _json_stem, _count_params
+from train_trees import load_or_train_models
 from robustness.variant_a import compute_rob_inf
 from robustness.variant_b import compute_rob_l0
 from robustness.sampling import intersect_correctly_classified, select_sample_indices
@@ -130,38 +130,11 @@ def main():
     X_train, X_test, y_train, y_test = ds_mod.load_for_trees(seed=args.seed)
     print(f"  train={X_train.shape}, test={X_test.shape}")
 
-    auto_models_path = os.path.join(
-        args.models_dir, args.dataset,
-        f"{_json_stem(args.dataset, _FEATURE_ENCODING, args.seed)}_models.joblib",
+    results = load_or_train_models(
+        args.dataset, args.seed, X_train, X_test, y_train, y_test, _FEATURE_ENCODING,
+        models_path=args.models_path, models_dir=args.models_dir,
+        force_retrain=args.force_retrain, time_inference=False,
     )
-    models_path = args.models_path or (
-        auto_models_path if (not args.force_retrain and os.path.exists(auto_models_path)) else None
-    )
-
-    if models_path:
-        import joblib
-        from sklearn.metrics import accuracy_score
-        loaded = joblib.load(models_path)
-        results = {}
-        for name, clf in loaded.items():
-            preds = clf.predict(X_test)
-            results[name] = {
-                "clf": clf,
-                "test_acc": round(float(accuracy_score(y_test, preds)), 6),
-                "n_params": _count_params(name, clf),
-            }
-        print(f"  Loaded {len(results)} fitted models from {models_path}")
-    else:
-        if not args.force_retrain:
-            print(f"  No trained models found at {auto_models_path} -- retraining from "
-                  f"scratch (run train_trees.py first to persist and reuse them next time).")
-        dt_max_leaves = _DT_MAX_LEAVES.get(args.dataset, 50)
-        tuned = _TUNED_KWARGS.get(args.dataset, {})
-        results = train_all_models(X_train, X_test, y_train, y_test, args.seed,
-                                   dt_max_leaf_nodes=dt_max_leaves,
-                                   rf_tuned_kwargs=tuned.get("rf"),
-                                   xgb_tuned_kwargs=tuned.get("xgb"),
-                                   time_inference=False)
 
     out_dir = os.path.join(args.out, args.dataset)
     os.makedirs(out_dir, exist_ok=True)
