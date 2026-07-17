@@ -24,7 +24,7 @@ source $VENV/bin/activate
 
 cd $BENCH
 
-python train_lgn.py \
+python scripts/train_lgn.py \
     --dataset breast_cancer \
     --k 128 --l 5 --tau 10.0 \
     --num-iterations 600 \

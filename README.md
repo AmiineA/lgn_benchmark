@@ -8,19 +8,37 @@ distance).
 ## Setup
 
 ```bash
-pip install torch difflogic z3-solver dtai-veritas xgboost scikit-learn \
-            pandas numpy tqdm joblib pytest
+pip install -e .
 ```
 
-`dtai-veritas` is the tree-ensemble verification library (`pip install
-dtai-veritas` -- the plain `pip install veritas` on PyPI is an unrelated
-package). `difflogic` is Petersen et al.'s Logic Gate Network library.
+Installs the `lgn_benchmark` package (`src/lgn_benchmark/`) in editable mode
+with every pinned dependency from `pyproject.toml` -- `dtai-veritas` is the
+tree-ensemble verification library (`pip install dtai-veritas` -- the plain
+`pip install veritas` on PyPI is an unrelated package); `difflogic` is
+Petersen et al.'s Logic Gate Network library.
 
 Run the test suite before relying on a fresh checkout:
 
 ```bash
 pytest tests/
 ```
+
+## Layout
+
+```
+src/lgn_benchmark/   # the installable package: datasets/, models/ (LGN +
+                      # tree model construction, checkpoint IO), robustness/
+                      # (verification), config.py
+scripts/              # thin CLIs -- train_lgn.py, train_trees.py,
+                      # run_robustness_lgn.py, run_robustness_trees.py,
+                      # run_robustness_paired.py, aggregate*.py, run_*.py
+grid_search/          # LGN hyperparameter grid search (own runner/aggregator)
+slurm/                # SLURM job scripts (invoke scripts/*.py from repo root)
+tests/                # pytest suite
+```
+
+All CLIs are run from the repo root, e.g. `python scripts/train_lgn.py ...`
+-- see each script's own module docstring for its full usage.
 
 ## Datasets
 
@@ -88,26 +106,32 @@ mean, labeled as such).
 
 ```bash
 # Train models
-python train_trees.py --dataset adult --feature-encoding ordinal
-python train_lgn.py --dataset adult --k 256 --l 5 --numeric-encoding thermometer
+python scripts/train_trees.py --dataset adult --feature-encoding ordinal
+python scripts/train_lgn.py --dataset adult --k 256 --l 5 --numeric-encoding thermometer
 
 # Robustness (Variant B / L0 is the default; --variant A for adult/diabetes/wdbc)
-python robustness_trees.py --dataset adult --variant A
-python robustness_lgn.py --dataset adult --lgn-checkpoint saved_models/adult/lgn_l5_k256_seed0_thermo.pt --variant A
+python scripts/run_robustness_trees.py --dataset adult --variant A
+python scripts/run_robustness_lgn.py --dataset adult --lgn-checkpoint saved_models/adult/lgn_l5_k256_seed0_thermo.pt --variant A
 
-python robustness_trees.py --dataset breast_cancer
-python robustness_lgn.py --dataset breast_cancer --lgn-checkpoint saved_models/breast_cancer/lgn_l5_k128_seed0_onehot.pt
+python scripts/run_robustness_trees.py --dataset breast_cancer
+python scripts/run_robustness_lgn.py --dataset breast_cancer --lgn-checkpoint saved_models/breast_cancer/lgn_l5_k128_seed0_onehot.pt
+
+# Cross-model paired comparison (item 1.9): trees + LGN attacked on the
+# identical points, one combined output file.
+python scripts/run_robustness_paired.py --dataset adult --variant A \
+    --lgn-checkpoint saved_models/adult/lgn_l5_k256_seed0_thermo.pt
 ```
 
-`robustness_trees.py`'s `--models-path` loads an already-trained
-`*_models.joblib` (saved automatically by `train_trees.py`) instead of
-retraining DT/RF/XGB from scratch on every robustness run.
+`run_robustness_trees.py` auto-loads an already-trained `*_models.joblib`
+(saved automatically by `train_trees.py`) instead of retraining DT/RF/XGB
+from scratch, if one exists for the given `--dataset`/`--seed`; `--models-path`
+points it at a specific file, `--force-retrain` bypasses auto-discovery.
 
 ## Timing conventions
 
 All reported inference-latency numbers are **single-threaded**:
 `train_lgn.py` calls `torch.set_num_threads(1)` at import time (matching
-Petersen et al.'s own timing methodology); `train_trees.py`'s `_infer`
+Petersen et al.'s own timing methodology); `lgn_benchmark.models.trees._infer`
 temporarily forces `RandomForestClassifier.n_jobs = 1` for the timing
 measurement specifically (its default is `n_jobs=-1`, all cores -- timing
 it in parallel would make its per-sample latency incomparable to

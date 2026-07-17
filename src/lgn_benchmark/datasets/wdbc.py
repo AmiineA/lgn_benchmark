@@ -47,7 +47,7 @@ from torch.utils.data import DataLoader, TensorDataset
 from sklearn.datasets import load_breast_cancer
 from sklearn.model_selection import train_test_split
 
-from datasets.encoding import (
+from lgn_benchmark.datasets.encoding import (
     Loaders, fit_bin_edges, bin_indices, encode_numeric_bins, cache_trees_loader, cache_lgn_loader,
 )
 

@@ -11,9 +11,9 @@ exist in a fresh checkout.
 import numpy as np
 import torch
 
-from lgn_model import build_lgn
-from robustness.lgn_circuit import CachedLgnCircuit, NumericBitSpec
-from robustness.variant_b import attack_l0_lgn
+from lgn_benchmark.models.lgn import build_lgn
+from lgn_benchmark.robustness.lgn_circuit import CachedLgnCircuit, NumericBitSpec
+from lgn_benchmark.robustness.variant_b import attack_l0_lgn
 
 _IN_DIM = 8
 

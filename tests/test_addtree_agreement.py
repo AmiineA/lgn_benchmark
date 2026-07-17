@@ -11,11 +11,11 @@ than as a confusing failure deep inside a robustness run.
 import pytest
 import veritas
 
-from datasets.wdbc import load_for_trees as load_wdbc
-from datasets.compas import load_for_trees as load_compas
-from train_trees import train_all_models
-from robustness.tree_verifier import calibrate_addtree
-from robustness.multiclass import get_multiclass_addtree, verify_multiclass_addtree
+from lgn_benchmark.datasets.wdbc import load_for_trees as load_wdbc
+from lgn_benchmark.datasets.compas import load_for_trees as load_compas
+from lgn_benchmark.models.trees import train_all_models
+from lgn_benchmark.robustness.tree_verifier import calibrate_addtree
+from lgn_benchmark.robustness.multiclass import get_multiclass_addtree, verify_multiclass_addtree
 
 
 @pytest.mark.parametrize("model_name", ["decision_tree", "random_forest", "xgboost"])

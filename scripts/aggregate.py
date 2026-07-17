@@ -7,9 +7,9 @@ per file). Groups files by stripping _seed{N} from the filename stem.
 Does NOT move, delete, or modify any source files.
 
 Usage:
-    python aggregate.py                                  # adult + breast_cancer
-    python aggregate.py --datasets adult
-    python aggregate.py --saved-models-dir saved_models --out aggregated_runs
+    python scripts/aggregate.py                                  # adult + breast_cancer
+    python scripts/aggregate.py --datasets adult
+    python scripts/aggregate.py --saved-models-dir saved_models --out aggregated_runs
 """
 
 import argparse

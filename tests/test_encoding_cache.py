@@ -11,9 +11,9 @@ depends on the user's real ~/.cache/lgn_benchmark/encoded.
 import numpy as np
 import pytest
 
-import datasets.encoding as encoding_mod
-from datasets.compas import load_for_trees as load_compas_trees, load_for_lgn as load_compas_lgn
-from datasets.diabetes import load_for_trees as load_diabetes_trees
+import lgn_benchmark.datasets.encoding as encoding_mod
+from lgn_benchmark.datasets.compas import load_for_trees as load_compas_trees, load_for_lgn as load_compas_lgn
+from lgn_benchmark.datasets.diabetes import load_for_trees as load_diabetes_trees
 
 
 @pytest.fixture

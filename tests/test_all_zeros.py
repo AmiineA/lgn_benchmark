@@ -18,11 +18,11 @@ import numpy as np
 import pytest
 import z3
 
-from robustness.tree_verifier import (
+from lgn_benchmark.robustness.tree_verifier import (
     CategoricalBlock, validate_adversarial_example, AdversarialExampleInvalid,
 )
-from robustness.variant_b import _domain_constraint
-from robustness.lgn_circuit import CatBitSpec, validate_adversarial_example_lgn
+from lgn_benchmark.robustness.variant_b import _domain_constraint
+from lgn_benchmark.robustness.lgn_circuit import CatBitSpec, validate_adversarial_example_lgn
 
 
 # ---------------------------------------------------------------------------
@@ -109,7 +109,7 @@ def test_validator_lgn_rejects_fresh_allzero_block():
         def forward(self, x):
             return torch.tensor([[0.0, 1.0]])
 
-    from robustness.lgn_circuit import AdversarialExampleInvalid as LgnInvalid
+    from lgn_benchmark.robustness.lgn_circuit import AdversarialExampleInvalid as LgnInvalid
     with pytest.raises(LgnInvalid):
         validate_adversarial_example_lgn(
             xp, pred_class=0, model=_FlipModel(), in_dim=3,

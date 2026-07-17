@@ -10,8 +10,8 @@ predicted, class -- not a flip).
 
 import z3
 
-from robustness.lgn_circuit import flip_constraint
-from robustness.tree_verifier import CachedTreeVerifier
+from lgn_benchmark.robustness.lgn_circuit import flip_constraint
+from lgn_benchmark.robustness.tree_verifier import CachedTreeVerifier
 from tests._helpers import build_identity_score_tree
 
 

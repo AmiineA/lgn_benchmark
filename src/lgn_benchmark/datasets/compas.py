@@ -51,7 +51,7 @@ from torch.utils.data import DataLoader, TensorDataset
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import OneHotEncoder
 
-from datasets.encoding import Loaders, thermometer_bits, onehot_bits, cache_trees_loader, cache_lgn_loader
+from lgn_benchmark.datasets.encoding import Loaders, thermometer_bits, onehot_bits, cache_trees_loader, cache_lgn_loader
 
 _URL = "https://raw.githubusercontent.com/propublica/compas-analysis/master/compas-scores-raw.csv"
 _CACHE = os.path.join(os.path.expanduser("~"), ".cache", "lgn_benchmark", "compas-scores-raw.csv")

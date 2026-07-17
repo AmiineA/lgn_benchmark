@@ -125,7 +125,7 @@ def build_query_fn_variant_a_tree(verifier_cache, predict_fn, X_test_bucket, pre
     """Returns callable(test_index, budget) -> tri-state for a tree model's
     Variant A search, reusing an already-built verifier_cache (see
     robustness.tree_verifier.build_verifier_cache)."""
-    from robustness.variant_a import single_query_at_budget
+    from lgn_benchmark.robustness.variant_a import single_query_at_budget
 
     def query_fn(test_index, budget):
         pred_i = int(preds[test_index])
@@ -139,7 +139,7 @@ def build_query_fn_variant_a_tree(verifier_cache, predict_fn, X_test_bucket, pre
 def build_query_fn_variant_a_lgn(circuit, model, in_dim, X_test_bits, preds,
                                   numeric_specs, cat_specs, weights, timeout_s=5.0):
     """LGN counterpart to build_query_fn_variant_a_tree."""
-    from robustness.variant_a import single_query_at_budget_lgn
+    from lgn_benchmark.robustness.variant_a import single_query_at_budget_lgn
 
     def query_fn(test_index, budget):
         pred_i = int(preds[test_index])
@@ -157,7 +157,7 @@ def build_query_fn_variant_a_lgn(circuit, model, in_dim, X_test_bits, preds,
 
 def build_query_fn_l0_tree(pairwise_cache, predict_fn, X_test_bucket, preds,
                             numeric_features, cat_blocks, timeout_s=3.0):
-    from robustness.variant_b import single_query_at_k
+    from lgn_benchmark.robustness.variant_b import single_query_at_k
 
     def query_fn(test_index, budget):
         pred_i = int(preds[test_index])
@@ -172,7 +172,7 @@ def build_query_fn_l0_tree(pairwise_cache, predict_fn, X_test_bucket, preds,
 
 def build_query_fn_l0_lgn(circuit, model, in_dim, X_test_bits, preds,
                            numeric_specs, cat_specs, timeout_s=3.0):
-    from robustness.variant_b import single_query_at_k_lgn
+    from lgn_benchmark.robustness.variant_b import single_query_at_k_lgn
 
     def query_fn(test_index, budget):
         pred_i = int(preds[test_index])

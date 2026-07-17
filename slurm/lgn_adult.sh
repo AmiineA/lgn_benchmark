@@ -24,7 +24,7 @@ source $VENV/bin/activate
 
 cd $BENCH
 
-python train_lgn.py \
+python scripts/train_lgn.py \
     --dataset adult \
     --k 256 --l 5 --tau 13.333 \
     --num-iterations 100000 \

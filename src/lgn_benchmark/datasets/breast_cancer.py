@@ -45,7 +45,7 @@ from torch.utils.data import DataLoader, TensorDataset
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import OneHotEncoder
 
-from datasets.encoding import Loaders, thermometer_bits, onehot_bits, cache_trees_loader, cache_lgn_loader
+from lgn_benchmark.datasets.encoding import Loaders, thermometer_bits, onehot_bits, cache_trees_loader, cache_lgn_loader
 
 _URL = "https://archive.ics.uci.edu/ml/machine-learning-databases/breast-cancer/breast-cancer.data"
 _CACHE = os.path.join(os.path.expanduser("~"), ".cache", "lgn_benchmark", "breast-cancer.data")

@@ -1,8 +1,8 @@
 """
 Shared LGN-side verification infrastructure: gate-circuit encoding, per-dataset
 bit layout, domain constraints, and adversarial-example validation. Consumed
-by robustness/variant_a.py (weighted thermometer bit-flip budget) and
-robustness/variant_b.py (L0, feature-block count).
+by lgn_benchmark.robustness.variant_a (weighted thermometer bit-flip budget)
+and lgn_benchmark.robustness.variant_b (L0, feature-block count).
 
 Encodes the gate circuit directly in Z3: the 16-entry gate truth table below
 is small and fully known (verified identical to difflogic's own
@@ -20,7 +20,6 @@ import torch
 import z3
 
 from difflogic import LogicLayer, GroupSum
-from lgn_model import build_lgn
 
 
 # ---------------------------------------------------------------------------
@@ -46,23 +45,6 @@ def _gate_expr(op_id, A, B):
     if op_id == 14: return z3.Not(z3.And(A, B))
     if op_id == 15: return z3.BoolVal(True)
     raise ValueError(f"invalid gate op_id: {op_id}")
-
-
-# ---------------------------------------------------------------------------
-# Model loading
-# ---------------------------------------------------------------------------
-
-def load_lgn_checkpoint(path, device="cpu"):
-    """Reconstructs a trained LGN via lgn_model.build_lgn + the saved
-    state_dict (LogicLayer.selected_inputs round-trips through state_dict()
-    as a registered buffer, so no separate connection-restoration step is
-    needed)."""
-    ckpt = torch.load(path, map_location=device, weights_only=False)
-    meta = ckpt["meta"]
-    model = build_lgn(meta["in_dim"], meta["C"], meta["k"], meta["l"], meta["tau"], device=device)
-    model.load_state_dict(ckpt["model_state"])
-    model.eval()
-    return model, meta
 
 
 # ---------------------------------------------------------------------------
@@ -240,7 +222,7 @@ def _nominal_widths_adult():
     appear in the observed UCI data -- these widths reflect the FIXED
     allocated encoding the checkpoint was actually trained on, not observed
     category counts."""
-    from datasets.adult import _NOMINAL_ATTRS, _NOMINAL_OPTION_LIST
+    from lgn_benchmark.datasets.adult import _NOMINAL_ATTRS, _NOMINAL_OPTION_LIST
     widths = {
         "workclass": 8, "education": 16, "marital-status": 7, "occupation": 14,
         "relationship": 6, "race": 5, "sex": 2, "native-country": 41,
@@ -293,8 +275,8 @@ def lgn_layout(dataset, numeric_encoding="thermometer", seed=0, encoding_size=10
     Returns (numeric_specs: list[NumericBitSpec], cat_specs: list[CatBitSpec]).
     """
     if dataset == "adult":
-        from datasets.adult import _NOMINAL_ATTRS, _BUCKET_FN, _TREE_NUM, _NOMINAL_OPTION_LIST
-        from robustness.tree_verifier import get_layout as get_tree_layout
+        from lgn_benchmark.datasets.adult import _NOMINAL_ATTRS, _BUCKET_FN, _TREE_NUM, _NOMINAL_OPTION_LIST
+        from lgn_benchmark.robustness.tree_verifier import get_layout as get_tree_layout
 
         widths = _nominal_widths_adult()
         full_vocab = {}
@@ -320,8 +302,8 @@ def lgn_layout(dataset, numeric_encoding="thermometer", seed=0, encoding_size=10
         return numeric_specs, cat_specs
 
     elif dataset == "breast_cancer":
-        from datasets.breast_cancer import _ATTRIBUTES, _ORDERED, _NOMINAL
-        from robustness.tree_verifier import get_layout as get_tree_layout
+        from lgn_benchmark.datasets.breast_cancer import _ATTRIBUTES, _ORDERED, _NOMINAL
+        from lgn_benchmark.robustness.tree_verifier import get_layout as get_tree_layout
 
         _, tree_cat_blocks = get_tree_layout("breast_cancer", seed=seed)
         tree_cats_by_name = {b.name: b.categories for b in tree_cat_blocks}
@@ -341,8 +323,8 @@ def lgn_layout(dataset, numeric_encoding="thermometer", seed=0, encoding_size=10
         return numeric_specs, cat_specs
 
     elif dataset == "compas":
-        from datasets.compas import _NOMINAL, _ORDERED, _download, get_lgn_cat_map
-        from robustness.tree_verifier import get_layout as get_tree_layout
+        from lgn_benchmark.datasets.compas import _NOMINAL, _ORDERED, _download, get_lgn_cat_map
+        from lgn_benchmark.robustness.tree_verifier import get_layout as get_tree_layout
 
         df = _download()
         cat_map = get_lgn_cat_map(seed)  # train-only vocabulary -- see that
@@ -371,7 +353,7 @@ def lgn_layout(dataset, numeric_encoding="thermometer", seed=0, encoding_size=10
         return numeric_specs, cat_specs
 
     elif dataset == "diabetes":
-        from datasets.diabetes import _FEATURES, get_effective_n_bins
+        from lgn_benchmark.datasets.diabetes import _FEATURES, get_effective_n_bins
         eff = get_effective_n_bins(seed=seed, encoding_size=encoding_size)
         numeric_specs = []
         pos = 0
@@ -382,7 +364,7 @@ def lgn_layout(dataset, numeric_encoding="thermometer", seed=0, encoding_size=10
 
     elif dataset == "wdbc":
         from sklearn.datasets import load_breast_cancer
-        from datasets.wdbc import get_effective_n_bins
+        from lgn_benchmark.datasets.wdbc import get_effective_n_bins
         names = load_breast_cancer().feature_names
         eff = get_effective_n_bins(seed=seed, encoding_size=encoding_size)
         numeric_specs = []

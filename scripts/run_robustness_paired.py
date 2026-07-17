@@ -6,10 +6,10 @@ LGN checkpoint together, not trees among themselves only -- samples once
 from that full intersection, and attacks every model on the IDENTICAL
 points, all in one combined output file.
 
-robustness_trees.py/robustness_lgn.py each already intersect-then-sample
+run_robustness_trees.py/run_robustness_lgn.py each already intersect-then-sample
 (see robustness/sampling.py), but only within their own process: they run
-as separate CLIs with no shared state, so robustness_trees.py can pair
-DT/RF/XGB against each other, and robustness_lgn.py has no peer to pair
+as separate CLIs with no shared state, so run_robustness_trees.py can pair
+DT/RF/XGB against each other, and run_robustness_lgn.py has no peer to pair
 against at all. This script is the "default for the benchmark" paired mode
 that closes that gap, reusing the exact same compute_rob_inf/compute_rob_l0/
 compute_rob_inf_lgn/compute_rob_l0_lgn entry points those two CLIs call,
@@ -25,14 +25,14 @@ a given test_index means the same physical row on both sides. Since the
 data split is therefore only valid at ONE shared seed, this script uses the
 LGN checkpoint's OWN recorded training seed (checkpoint meta, never a CLI
 flag) to load the tree-side data too -- same reasoning as item 1.7 /
-robustness_lgn.py's module docstring on why reconstructing under a
+run_robustness_lgn.py's module docstring on why reconstructing under a
 different seed than training would silently attack train points for the
 seed-dependent datasets (compas/diabetes/wdbc).
 
 Usage:
-    python run_robustness_paired.py --dataset adult --variant A \
+    python scripts/run_robustness_paired.py --dataset adult --variant A \
         --lgn-checkpoint saved_models/adult/lgn_l5_k256_seed0_thermo.pt
-    python run_robustness_paired.py --dataset compas --variant B \
+    python scripts/run_robustness_paired.py --dataset compas --variant B \
         --lgn-checkpoint saved_models/compas/lgn_l5_k81_seed0_thermo.pt
 """
 
@@ -44,16 +44,16 @@ import importlib
 import numpy as np
 import torch
 
-from train_trees import load_or_train_models
-from robustness.lgn_circuit import load_lgn_checkpoint
-from robustness.variant_a import compute_rob_inf, compute_rob_inf_lgn
-from robustness.variant_b import compute_rob_l0, compute_rob_l0_lgn
-from robustness.sampling import intersect_correctly_classified, select_sample_indices
-from robustness_lgn import _load_test_arrays
+from lgn_benchmark.models.trees import load_or_train_models
+from lgn_benchmark.models.lgn import load_lgn_checkpoint
+from lgn_benchmark.robustness.variant_a import compute_rob_inf, compute_rob_inf_lgn
+from lgn_benchmark.robustness.variant_b import compute_rob_l0, compute_rob_l0_lgn
+from lgn_benchmark.robustness.sampling import intersect_correctly_classified, select_sample_indices
+from run_robustness_lgn import _load_test_arrays
 
 _VARIANT_A_DATASETS = {"adult", "diabetes", "wdbc"}
 _DEFAULT_ENCODING_SIZE = 10
-_FEATURE_ENCODING = "ordinal"  # see robustness_trees.py's module docstring
+_FEATURE_ENCODING = "ordinal"  # see run_robustness_trees.py's module docstring
 
 
 def main():
@@ -74,10 +74,10 @@ def main():
     parser.add_argument("--num-steps", type=int, default=10, help="Variant A only.")
     parser.add_argument("--per-query-timeout", type=float, default=3.0, help="Variant B (L0) only.")
     parser.add_argument("--k-scan", choices=["linear", "binary"], default="linear",
-                        help="Variant B (L0) only -- see robustness_trees.py --k-scan help.")
+                        help="Variant B (L0) only -- see run_robustness_trees.py --k-scan help.")
     parser.add_argument("--models-path", type=str, default=None,
                         help="Path to a *_models.joblib file for the tree side (bypasses "
-                             "auto-discovery/retraining) -- see robustness_trees.py.")
+                             "auto-discovery/retraining) -- see run_robustness_trees.py.")
     parser.add_argument("--models-dir", type=str, default="saved_models")
     parser.add_argument("--force-retrain", action="store_true")
     args = parser.parse_args()
@@ -86,7 +86,7 @@ def main():
         raise SystemExit(
             f"--variant=A is not defined for {args.dataset!r} (only "
             f"{sorted(_VARIANT_A_DATASETS)} have numeric features with a real continuous "
-            f"span to weight -- see robustness_trees.py's module docstring). Use --variant=B."
+            f"span to weight -- see run_robustness_trees.py's module docstring). Use --variant=B."
         )
     run_variant_a = args.variant == "A"
 
@@ -109,7 +109,7 @@ def main():
         f"meta says in_dim={meta['in_dim']} -- stale checkpoint or changed encoding"
     )
 
-    ds_mod = importlib.import_module(f"datasets.{args.dataset}")
+    ds_mod = importlib.import_module(f"lgn_benchmark.datasets.{args.dataset}")
     X_train, X_test, y_train, y_test = ds_mod.load_for_trees(seed=data_seed)
     assert np.array_equal(y_test, y_test_lgn), (
         "tree-side and LGN-side test labels disagree at the shared data_seed -- "

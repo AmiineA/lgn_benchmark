@@ -10,7 +10,7 @@ k*2 >= in_dim for onehot, whose in_dim is >= thermometer's for the same
 feature set, so the constraint holds for both without adjustment.
 
 Usage:
-    python run_encoding_compare.py
+    python scripts/run_encoding_compare.py
 """
 
 import json
@@ -18,7 +18,14 @@ import os
 import subprocess
 import sys
 
+# grid_search/ is a sibling top-level directory, not part of the
+# lgn_benchmark package -- add the repo root so it's importable regardless
+# of CWD (python's own sys.path[0] is this SCRIPT's directory, scripts/,
+# which doesn't contain grid_search/).
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from grid_search.lgn_grid_config import TRAIN_CFG, MAX_TRAIN_SAMPLES
+
+_TRAIN_LGN_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "train_lgn.py")
 
 LARGE_CONFIGS = {
     "adult":         {"l": 5, "k": 348, "tau": 43.5},
@@ -47,7 +54,7 @@ def main():
                     f"lgn_l{cfg['l']}_k{cfg['k']}_seed{seed}_{suffix}.json")
                 if not os.path.exists(json_path):
                     cmd = [
-                        sys.executable, "train_lgn.py",
+                        sys.executable, _TRAIN_LGN_PATH,
                         "--dataset", dataset,
                         "--k", str(cfg["k"]), "--l", str(cfg["l"]), "--tau", str(cfg["tau"]),
                         "--num-iterations", str(cfg_train["num_iterations"]),

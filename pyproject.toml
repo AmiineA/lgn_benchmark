@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lgn-benchmark"
+version = "0.1.0"
+description = "Benchmarks Logic Gate Networks against tree ensembles on tabular datasets: accuracy, inference latency, and formal adversarial robustness."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = [
+    # Pinned (item 3.1): version-sensitive to reproduce the reported
+    # accuracy/timing/robustness numbers exactly, and dtai-veritas/z3-solver
+    # specifically because robustness/tree_verifier.py's veritas-assumption
+    # non-leakage behavior (see tests/test_veritas_assumptions.py) and the
+    # xgboost base_score JSON-format workaround are version-dependent.
+    "torch==2.6.0",
+    "difflogic==0.1.0",
+    "z3-solver==4.16.0.0",
+    "dtai-veritas==0.2.3",
+    "xgboost==3.2.0",
+    "scikit-learn==1.7.2",
+    # Floor-bounded: no known version sensitivity.
+    "numpy>=1.24",
+    "pandas>=2.0",
+    "tqdm>=4.60",
+    "joblib>=1.3",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.0"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -29,6 +29,11 @@ import sys
 from lgn_grid_config import (DATASET_GRIDS, SEEDS, TRAIN_CFG, NUMERIC_ENCODING,
                              MAX_TRAIN_SAMPLES, combo_dir)
 
+# train_lgn.py lives in scripts/, a sibling of this file's own grid_search/
+# directory -- resolved relative to __file__ so this works regardless of CWD.
+_TRAIN_LGN_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "scripts", "train_lgn.py")
+
 
 def _stem(l, k, seed, numeric_encoding):
     suffix = "thermo" if numeric_encoding == "thermometer" else "onehot"
@@ -66,7 +71,7 @@ def main():
             print(f"  seed={seed}: already done, skipping")
             continue
         cmd = [
-            sys.executable, "train_lgn.py",
+            sys.executable, _TRAIN_LGN_PATH,
             "--dataset", dataset,
             "--k", str(k), "--l", str(l), "--tau", str(tau),
             "--num-iterations", str(cfg["num_iterations"]),

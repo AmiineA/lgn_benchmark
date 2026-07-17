@@ -8,7 +8,7 @@ version, not guaranteed by the API in general, hence a regression test
 rather than just a comment.
 """
 
-from robustness.tree_verifier import CachedTreeVerifier
+from lgn_benchmark.robustness.tree_verifier import CachedTreeVerifier
 from tests._helpers import build_identity_score_tree
 
 

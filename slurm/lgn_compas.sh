@@ -29,7 +29,7 @@ cd $BENCH
 # grid search over 3.333/6.666/10/20/33.333/66.666, 3 seeds each (see
 # aggregate_compas_tau_grid.py). num-iterations=97400 = 200 epochs at
 # batch-size=100 (48638 train rows).
-python train_lgn.py \
+python scripts/train_lgn.py \
     --dataset compas \
     --k 201 --l 4 --tau 6.666 \
     --num-iterations 97400 \

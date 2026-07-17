@@ -8,8 +8,8 @@ externally-fixed option list, so there is no reason for its LGN encoding to
 see a wider vocabulary than the tree attacker ever gets to use.
 """
 
-from datasets.compas import get_lgn_cat_map, _NOMINAL
-from robustness.tree_verifier import compas_layout
+from lgn_benchmark.datasets.compas import get_lgn_cat_map, _NOMINAL
+from lgn_benchmark.robustness.tree_verifier import compas_layout
 
 
 def test_lgn_cat_map_matches_tree_observed_categories():
@@ -27,8 +27,8 @@ def test_lgn_cat_map_matches_tree_observed_categories():
 
 
 def test_lgn_layout_in_dim_matches_load_for_lgn_in_dim():
-    from robustness.lgn_circuit import lgn_layout
-    from datasets.compas import load_for_lgn
+    from lgn_benchmark.robustness.lgn_circuit import lgn_layout
+    from lgn_benchmark.datasets.compas import load_for_lgn
 
     for seed in (0, 2):
         for enc in ("thermometer", "onehot"):

@@ -203,7 +203,7 @@ def verify_dims():
     dataset load per dataset."""
     import importlib
     for dataset in DATASETS:
-        mod = importlib.import_module(f"datasets.{dataset}")
+        mod = importlib.import_module(f"lgn_benchmark.datasets.{dataset}")
         kwargs = dict(seed=0, numeric_encoding=NUMERIC_ENCODING,
                       info_path=f"/tmp/_lgn_grid_dim_check_{dataset}")
         if dataset in MAX_TRAIN_SAMPLES:

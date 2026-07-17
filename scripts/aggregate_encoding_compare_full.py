@@ -6,7 +6,7 @@ replace the earlier 600-row-subsampled adult/compas rows with full-dataset
 numbers matching how breast_cancer/wdbc/diabetes were already done.
 
 Usage:
-    python aggregate_encoding_compare_full.py
+    python scripts/aggregate_encoding_compare_full.py
 """
 
 import glob

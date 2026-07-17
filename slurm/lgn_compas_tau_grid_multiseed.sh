@@ -49,7 +49,7 @@ cd $BENCH
 
 for SEED in "${SEEDS[@]}"; do
     echo "=== compas tau=$TAU seed=$SEED ==="
-    python train_lgn.py \
+    python scripts/train_lgn.py \
         --dataset compas \
         --k $K --l $L --tau $TAU \
         --num-iterations $NUM_ITERATIONS \

@@ -39,7 +39,7 @@ else
     echo "Unknown dataset: $DATASET"; exit 1
 fi
 
-python train_lgn.py \
+python scripts/train_lgn.py \
     --dataset "$DATASET" \
     --k $K --l $L --tau $TAU \
     --num-iterations $NUM_ITERATIONS \

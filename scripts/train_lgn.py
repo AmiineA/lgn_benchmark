@@ -21,15 +21,14 @@ Compiled inference uses both paper tricks:
   - Logic-gate adder: GroupSum computed via XOR/AND carry chain in C
 
 Usage:
-    python train_lgn.py --dataset adult         --k 100 --l 3 --seed 0
-    python train_lgn.py --dataset breast_cancer --k 100 --l 3 --seed 0
+    python scripts/train_lgn.py --dataset adult         --k 100 --l 3 --seed 0
+    python scripts/train_lgn.py --dataset breast_cancer --k 100 --l 3 --seed 0
 
 Saves:
     saved_models/<dataset>/lgn_l<l>_k<k>_seed<seed>_<enc>.pt
     saved_models/<dataset>/lgn_l<l>_k<k>_seed<seed>_<enc>.json
 """
 
-import math
 import os
 import json
 import time
@@ -44,9 +43,7 @@ from tqdm import tqdm
 # Match Petersen et al.: single-threaded for reproducible timing.
 torch.set_num_threads(1)
 
-from difflogic import CompiledLogicNet
-
-from lgn_model import build_lgn, collect_connections
+from lgn_benchmark.models.lgn import build_lgn, compiled_accuracy, save_lgn_checkpoint
 
 
 # ---------------------------------------------------------------------------
@@ -95,46 +92,6 @@ def eval_acc(model, loader, mode, device="cpu"):
     return n_correct / n_total
 
 
-_N_TIMING_REPS = 200
-
-
-def compiled_accuracy(model, loader, in_dim):
-    """
-    Compile the trained model to C and measure accuracy + inference time.
-
-    Both tricks from Petersen et al. are active here (via difflogic):
-      - 64 bool samples packed into one int64; all gates run simultaneously.
-      - GroupSum via XOR/AND binary adder (no per-sample memory writes).
-
-    Only the raw ctypes call is timed; Python packing overhead is excluded.
-    Minimum over _N_TIMING_REPS repetitions for a stable estimate.
-    """
-    compiled = CompiledLogicNet(model, num_bits=64)
-    compiled.compile(opt_level=3)
-
-    X = torch.cat([x for x, _ in loader]).numpy().astype(bool)
-    y = torch.cat([yb for _, yb in loader]).numpy()
-    n_samples = len(y)
-
-    num_bits = compiled.num_bits          # 64
-    n_iter   = math.ceil(n_samples / num_bits)
-    pad_len  = n_iter * num_bits - n_samples
-    X_packed = np.concatenate([X, np.zeros_like(X[:pad_len])]).reshape(-1).astype(np.bool_)
-    out      = np.zeros(n_iter * num_bits * compiled.num_classes, dtype=np.int32)
-
-    compiled.lib_fn(X_packed, out, n_iter)  # warmup
-
-    best = float("inf")
-    for _ in range(_N_TIMING_REPS):
-        t0 = time.perf_counter()
-        compiled.lib_fn(X_packed, out, n_iter)
-        best = min(best, time.perf_counter() - t0)
-
-    logits = torch.tensor(out).view(n_iter * num_bits, compiled.num_classes)[:n_samples]
-    preds  = logits.argmax(-1).numpy()
-    return float((preds == y).mean()), best / n_samples
-
-
 def main():
     parser = argparse.ArgumentParser(
         description="Train LGN (difflogic) — exact Petersen et al. procedure."
@@ -162,7 +119,7 @@ def main():
              "EFFECTIVE bucket count per feature may be smaller after "
              "duplicate-edge deduplication (see datasets/encoding.py's "
              "fit_bin_edges) -- this value plus the resulting layout is "
-             "recorded in the checkpoint's meta so robustness_lgn.py can "
+             "recorded in the checkpoint's meta so run_robustness_lgn.py can "
              "reconstruct the identical encoding at verification time."
     )
     parser.add_argument(
@@ -191,7 +148,7 @@ def main():
     random.seed(args.seed)
     np.random.seed(args.seed)
 
-    ds_mod    = importlib.import_module(f"datasets.{args.dataset}")
+    ds_mod    = importlib.import_module(f"lgn_benchmark.datasets.{args.dataset}")
     info_path = os.path.join(args.out, args.dataset)
     os.makedirs(info_path, exist_ok=True)
 
@@ -272,20 +229,13 @@ def main():
     ckpt_path  = os.path.join(info_path, f"{stem}.pt")
     encoding_size_meta = args.encoding_size if args.dataset in ("diabetes", "wdbc") else None
     if not args.no_checkpoint:
-        torch.save(
-            {
-                "model_state": model.state_dict(),
-                "connections": collect_connections(model),
-                "meta": {
-                    "dataset": args.dataset,
-                    "k": args.k, "l": args.l, "tau": args.tau,
-                    "numeric_encoding": args.numeric_encoding,
-                    "seed": args.seed, "in_dim": in_dim, "C": C,
-                    "encoding_size": encoding_size_meta,
-                },
-            },
-            ckpt_path,
-        )
+        save_lgn_checkpoint(ckpt_path, model, {
+            "dataset": args.dataset,
+            "k": args.k, "l": args.l, "tau": args.tau,
+            "numeric_encoding": args.numeric_encoding,
+            "seed": args.seed, "in_dim": in_dim, "C": C,
+            "encoding_size": encoding_size_meta,
+        })
 
     meta = {
         "model":   "lgn",

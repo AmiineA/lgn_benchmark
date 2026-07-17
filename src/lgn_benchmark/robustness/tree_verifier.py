@@ -152,7 +152,7 @@ def adult_layout(seed=0):
     datasets.adult.fit_tree_cat_encoder directly (the SAME fitted encoder
     load_for_trees itself uses) rather than re-fitting an independent copy,
     so the two can never silently drift apart."""
-    from datasets.adult import _BUCKET_FN, _TREE_NUM, _TREE_CAT, fit_tree_cat_encoder
+    from lgn_benchmark.datasets.adult import _BUCKET_FN, _TREE_NUM, _TREE_CAT, fit_tree_cat_encoder
 
     numeric = []
     for i, name in enumerate(_TREE_NUM):
@@ -171,7 +171,7 @@ def breast_cancer_layout(seed=0):
     datasets.breast_cancer.fit_tree_cat_encoder directly (the SAME fitted
     encoder load_for_trees itself uses) rather than re-fitting an
     independent copy, so the two can never silently drift apart."""
-    from datasets.breast_cancer import _ATTRIBUTES, _ORDERED, _NOMINAL, fit_tree_cat_encoder
+    from lgn_benchmark.datasets.breast_cancer import _ATTRIBUTES, _ORDERED, _NOMINAL, fit_tree_cat_encoder
 
     numeric = [NumericFeature(name, i, len(_ATTRIBUTES[name])) for i, name in enumerate(_ORDERED)]
 
@@ -193,7 +193,7 @@ def compas_layout(seed=0):
     encoder load_for_trees itself uses) rather than re-fitting an
     independent copy, so the two can never silently drift apart.
     """
-    from datasets.compas import _ORDERED, _NOMINAL, _download, fit_tree_cat_encoder
+    from lgn_benchmark.datasets.compas import _ORDERED, _NOMINAL, _download, fit_tree_cat_encoder
 
     df = _download()
     # RecSupervisionLevel's raw integer code (1-4) already IS the correct
@@ -216,7 +216,7 @@ def diabetes_layout(seed=0, encoding_size=10):
     not the nominal encoding_size -- some features' quantile edges collapse
     (e.g. Insulin's 0-sentinel), so their real bucket count is smaller (see
     that module's docstring)."""
-    from datasets.diabetes import _FEATURES, get_effective_n_bins
+    from lgn_benchmark.datasets.diabetes import _FEATURES, get_effective_n_bins
     eff = get_effective_n_bins(seed=seed, encoding_size=encoding_size)
     numeric = [NumericFeature(name, i, int(eff[i])) for i, name in enumerate(_FEATURES)]
     return numeric, []  # purely numeric, no categorical blocks
@@ -226,7 +226,7 @@ def wdbc_layout(seed=0, encoding_size=10):
     """Must stay in sync with datasets.wdbc.load_for_trees. Uses each
     feature's EFFECTIVE bucket count -- see diabetes_layout's docstring."""
     from sklearn.datasets import load_breast_cancer
-    from datasets.wdbc import get_effective_n_bins
+    from lgn_benchmark.datasets.wdbc import get_effective_n_bins
     names = load_breast_cancer().feature_names
     eff = get_effective_n_bins(seed=seed, encoding_size=encoding_size)
     numeric = [NumericFeature(str(name), i, int(eff[i])) for i, name in enumerate(names)]

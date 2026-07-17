@@ -17,10 +17,10 @@ import numpy as np
 import veritas
 from sklearn.tree import DecisionTreeClassifier
 
-from robustness.tree_verifier import (
+from lgn_benchmark.robustness.tree_verifier import (
     NumericFeature, calibrate_addtree, build_verifier_cache, CachedTreeVerifier,
 )
-from robustness.variant_b import attack_l0, _bisect_l0
+from lgn_benchmark.robustness.variant_b import attack_l0, _bisect_l0
 
 
 # ---------------------------------------------------------------------------
@@ -183,7 +183,7 @@ def test_binary_scan_matches_linear_scan_multiclass():
     inner loop -- built directly against CachedTreeVerifier pairwise
     verifiers (mirrors compute_rob_l0's multiclass wiring) rather than
     going through veritas's binary-only get_addtree/calibrate_addtree."""
-    from robustness.multiclass import build_multiclass_dt_addtree
+    from lgn_benchmark.robustness.multiclass import build_multiclass_dt_addtree
 
     # 4 binary features; class = number of active bits, clipped to {0,1,2}
     # (so classes 1 and 2 are each reachable from the all-zeros point at
@@ -207,7 +207,7 @@ def test_binary_scan_matches_linear_scan_multiclass():
             for j_cls in range(3):
                 if i_cls == j_cls:
                     continue
-                from robustness.multiclass import build_pairwise_addtree
+                from lgn_benchmark.robustness.multiclass import build_pairwise_addtree
                 pairwise_cache[(i_cls, j_cls)] = CachedTreeVerifier(
                     build_pairwise_addtree(at, i_cls, j_cls), n_features=4,
                     base_timeout=5.0, strict=(j_cls > i_cls),

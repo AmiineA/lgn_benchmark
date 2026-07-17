@@ -22,7 +22,7 @@
 # 40 tasks = 2 datasets x 2 encodings x 10 seeds, one training run each
 # (see run_encoding_compare_full_task.py). No checkpoints saved.
 #
-# python run_encoding_compare_full_task.py --task-id 0   # print/run a single combo locally
+# python scripts/run_encoding_compare_full_task.py --task-id 0   # print/run a single combo locally
 # aggregate afterward with a short one-off script over grid_search/encoding_compare_full/
 
 PROJECT=/home/amineamr/projects/def-vidalthi/amineamr/lgn
@@ -36,6 +36,6 @@ source $VENV/bin/activate
 
 cd $BENCH
 
-python run_encoding_compare_full_task.py --task-id $SLURM_ARRAY_TASK_ID
+python scripts/run_encoding_compare_full_task.py --task-id $SLURM_ARRAY_TASK_ID
 
 echo "Done: task_id=$SLURM_ARRAY_TASK_ID"

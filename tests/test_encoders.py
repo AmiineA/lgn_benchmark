@@ -8,7 +8,7 @@ vectorized), so a bug here would affect all five datasets identically.
 
 import numpy as np
 
-from datasets.encoding import thermometer_bits, onehot_bits, fit_bin_edges, bin_indices
+from lgn_benchmark.datasets.encoding import thermometer_bits, onehot_bits, fit_bin_edges, bin_indices
 
 
 def test_thermometer_roundtrip():

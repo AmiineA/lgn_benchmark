@@ -8,8 +8,8 @@ witnessed sample or a fully-censored (unwitnessed) sample must not be.
 
 import numpy as np
 
-from robustness.tree_verifier import CachedTreeVerifier, NumericFeature
-from robustness.variant_a import attack_distance, _summarize_variant_a
+from lgn_benchmark.robustness.tree_verifier import CachedTreeVerifier, NumericFeature
+from lgn_benchmark.robustness.variant_a import attack_distance, _summarize_variant_a
 from tests._helpers import build_identity_score_tree
 
 

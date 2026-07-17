@@ -1,5 +1,5 @@
 """
-LGN counterpart to robustness_trees.py -- computes the SAME robustness
+LGN counterpart to run_robustness_trees.py -- computes the SAME robustness
 variants (see robustness/lgn_circuit.py, robustness/variant_a.py,
 robustness/variant_b.py for the full design rationale) directly against a
 trained LGN checkpoint, homogeneous with the tree-side metrics by
@@ -11,7 +11,7 @@ formula, same block-count definition for L0).
   encoding, always computed. Reported as rob_l0_mean/std.
 
   Variant A -- "fixed categoricals, ordinal distance" (adult, diabetes, wdbc
-  ONLY -- see robustness_trees.py's module docstring for why compas/
+  ONLY -- see run_robustness_trees.py's module docstring for why compas/
   breast_cancer's ordinal features don't support Variant A at all): requires
   a THERMOMETER-encoded checkpoint (Hamming distance == bucket distance only
   holds for thermometer, not one-hot numeric encoding). Reported as
@@ -29,8 +29,8 @@ attack train points. --seed here controls ONLY which correctly-classified
 points get sampled for attack, not the data split.
 
 Usage:
-    python robustness_lgn.py --dataset adult --lgn-checkpoint saved_models/adult/lgn_l5_k256_seed0_thermo.pt
-    python robustness_lgn.py --dataset breast_cancer --lgn-checkpoint saved_models/breast_cancer/lgn_l5_k128_seed0_onehot.pt
+    python scripts/run_robustness_lgn.py --dataset adult --lgn-checkpoint saved_models/adult/lgn_l5_k256_seed0_thermo.pt
+    python scripts/run_robustness_lgn.py --dataset breast_cancer --lgn-checkpoint saved_models/breast_cancer/lgn_l5_k128_seed0_onehot.pt
 """
 
 import os
@@ -39,12 +39,12 @@ import argparse
 
 import numpy as np
 
-from robustness.lgn_circuit import load_lgn_checkpoint
-from robustness.variant_a import compute_rob_inf_lgn
-from robustness.variant_b import compute_rob_l0_lgn
+from lgn_benchmark.models.lgn import load_lgn_checkpoint
+from lgn_benchmark.robustness.variant_a import compute_rob_inf_lgn
+from lgn_benchmark.robustness.variant_b import compute_rob_l0_lgn
+from lgn_benchmark.config import DEFAULT_ENCODING_SIZE as _DEFAULT_ENCODING_SIZE
 
 _VARIANT_A_DATASETS = {"adult", "diabetes", "wdbc"}
-_DEFAULT_ENCODING_SIZE = 10
 
 
 def _flatten_test_loader(test_loader):
@@ -61,7 +61,7 @@ def _flatten_test_loader(test_loader):
 
 def _load_test_arrays(dataset, numeric_encoding, data_seed, encoding_size):
     import importlib
-    ds_mod = importlib.import_module(f"datasets.{dataset}")
+    ds_mod = importlib.import_module(f"lgn_benchmark.datasets.{dataset}")
     load_kwargs = dict(seed=data_seed, numeric_encoding=numeric_encoding)
     if dataset in ("diabetes", "wdbc"):
         load_kwargs["encoding_size"] = encoding_size
@@ -97,7 +97,7 @@ def main():
     parser.add_argument("--per-query-timeout", type=float, default=3.0,
                         help="Variant B (L0) only.")
     parser.add_argument("--k-scan", choices=["linear", "binary"], default="linear",
-                        help="Variant B (L0) only: see robustness_trees.py --k-scan help "
+                        help="Variant B (L0) only: see run_robustness_trees.py --k-scan help "
                              "-- 'linear' (default) or 'binary' (O(log d) queries when no "
                              "per-query timeout occurs, identical result).")
     args = parser.parse_args()

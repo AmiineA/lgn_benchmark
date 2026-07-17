@@ -48,14 +48,14 @@ from veritas.smt import VerifierTimeout
 from veritas.robustness import RobustnessSearch
 import veritas
 
-from robustness.sampling import select_sample_indices
-from robustness.tree_verifier import (
+from lgn_benchmark.robustness.sampling import select_sample_indices
+from lgn_benchmark.robustness.tree_verifier import (
     get_layout, compute_feature_weights, _numeric_feature_constraint, _cat_pin_constraint,
     build_verifier_cache, calibrate_addtree, validate_adversarial_example,
     bucket_move_cost, DEFAULT_MAX_NODES,
 )
-from robustness.lgn_circuit import (
-    load_lgn_checkpoint, CachedLgnCircuit, lgn_layout, compute_feature_weights_lgn,
+from lgn_benchmark.robustness.lgn_circuit import (
+    CachedLgnCircuit, lgn_layout, compute_feature_weights_lgn,
     numeric_domain_constraint, numeric_popcount, cat_pin_constraint, flip_constraint,
     validate_adversarial_example_lgn,
 )
@@ -551,7 +551,7 @@ def compute_rob_inf_lgn(dataset, model, meta, X_test_bits, y_test,
     thermometer, not one-hot, numeric encoding.
 
     Takes an already-loaded (model, meta) pair (see
-    robustness.lgn_circuit.load_lgn_checkpoint) rather than a checkpoint
+    lgn_benchmark.models.lgn.load_lgn_checkpoint) rather than a checkpoint
     path, so callers that already loaded the checkpoint to inspect its meta
     (e.g. to decide numeric_encoding/seed/encoding_size, see
     robustness_lgn.py) don't reload it a second time here.

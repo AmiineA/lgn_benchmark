@@ -12,9 +12,9 @@ Aggregate file naming:
   trees_runs{n}.json                             — DT / RF / XGBoost stats
 
 Usage:
-    python run_benchmark.py --n-seeds 10
-    python run_benchmark.py --datasets adult breast_cancer --numeric-encoding thermometer
-    python run_benchmark.py --seeds 0 --skip-lgn    # single-seed smoke-test for trees
+    python scripts/run_benchmark.py --n-seeds 10
+    python scripts/run_benchmark.py --datasets adult breast_cancer --numeric-encoding thermometer
+    python scripts/run_benchmark.py --seeds 0 --skip-lgn    # single-seed smoke-test for trees
 """
 
 import argparse
@@ -27,8 +27,8 @@ import sys
 
 import numpy as np
 
-from train_trees import (train_all_models, _BRANCHED_DATASETS as _TREE_BRANCHED,
-                         _DT_MAX_LEAVES, _TUNED_KWARGS)
+from lgn_benchmark.models.trees import train_all_models
+from lgn_benchmark.config import BRANCHED_DATASETS as _TREE_BRANCHED, DT_MAX_LEAVES, TUNED_KWARGS
 
 
 _CONFIGS = {
@@ -66,11 +66,14 @@ def _lgn_stem(cfg: dict, seed: int, enc: str) -> str:
     return f"lgn_l{cfg['l']}_k{cfg['k']}_seed{seed}_{_enc_suffix(enc)}"
 
 
+_TRAIN_LGN_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "train_lgn.py")
+
+
 def run_lgn(dataset: str, seed: int, cfg: dict,
             checkpoint_dir: str, numeric_encoding: str) -> dict | None:
     """Launch train_lgn.py as a subprocess; checkpoints land in checkpoint_dir."""
     cmd = [
-        sys.executable, "train_lgn.py",
+        sys.executable, _TRAIN_LGN_PATH,
         "--dataset", dataset,
         "--k",   str(cfg["k"]),
         "--l",   str(cfg["l"]),
@@ -95,13 +98,13 @@ def run_lgn(dataset: str, seed: int, cfg: dict,
 
 def run_trees(dataset: str, seed: int, feature_encoding: str = "ordinal") -> dict | None:
     """Train DT/RF/XGBoost in-memory; no files written."""
-    ds_mod = importlib.import_module(f"datasets.{dataset}")
+    ds_mod = importlib.import_module(f"lgn_benchmark.datasets.{dataset}")
     load_kwargs = {"seed": seed}
     if dataset in _TREE_BRANCHED:
         load_kwargs["feature_encoding"] = feature_encoding
     X_train, X_test, y_train, y_test = ds_mod.load_for_trees(**load_kwargs)
-    dt_max_leaves = _DT_MAX_LEAVES.get(dataset, 50)
-    tuned = _TUNED_KWARGS.get(dataset, {})
+    dt_max_leaves = DT_MAX_LEAVES.get(dataset, 50)
+    tuned = TUNED_KWARGS.get(dataset, {})
     results = train_all_models(X_train, X_test, y_train, y_test, seed,
                                dt_max_leaf_nodes=dt_max_leaves,
                                rf_tuned_kwargs=tuned.get("rf"),

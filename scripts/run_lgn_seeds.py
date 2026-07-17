@@ -7,9 +7,9 @@ Structurally identical to Petersen et al. experiments/run_adult_seeds.py,
 adapted for CPU and extended to support both adult and breast_cancer.
 
 Usage:
-    python run_lgn_seeds.py                          # adult, defaults
-    python run_lgn_seeds.py --dataset breast_cancer
-    python run_lgn_seeds.py --k 256 --l 5 --num-iterations 100000
+    python scripts/run_lgn_seeds.py                          # adult, defaults
+    python scripts/run_lgn_seeds.py --dataset breast_cancer
+    python scripts/run_lgn_seeds.py --k 256 --l 5 --num-iterations 100000
 """
 import math, random, os, subprocess, argparse
 import numpy as np
@@ -17,8 +17,8 @@ import torch
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-import datasets.adult as adult_mod
-import datasets.breast_cancer as bc_mod
+import lgn_benchmark.datasets.adult as adult_mod
+import lgn_benchmark.datasets.breast_cancer as bc_mod
 from difflogic import LogicLayer, GroupSum, CompiledLogicNet
 
 torch.set_num_threads(1)

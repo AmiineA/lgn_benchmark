@@ -43,11 +43,11 @@ hardcoded to single-output AddTrees, so each attacked point checks "does
 class j overtake the predicted class" for each other class in turn.
 
 Usage:
-    python robustness_trees.py --dataset breast_cancer
-    python robustness_trees.py --dataset adult --n-samples 100 --max-time 10
-    python robustness_trees.py --dataset compas
-    python robustness_trees.py --dataset wdbc
-    python robustness_trees.py --dataset diabetes
+    python scripts/run_robustness_trees.py --dataset breast_cancer
+    python scripts/run_robustness_trees.py --dataset adult --n-samples 100 --max-time 10
+    python scripts/run_robustness_trees.py --dataset compas
+    python scripts/run_robustness_trees.py --dataset wdbc
+    python scripts/run_robustness_trees.py --dataset diabetes
 """
 
 import os
@@ -57,10 +57,10 @@ import importlib
 
 import numpy as np
 
-from train_trees import load_or_train_models
-from robustness.variant_a import compute_rob_inf
-from robustness.variant_b import compute_rob_l0
-from robustness.sampling import intersect_correctly_classified, select_sample_indices
+from lgn_benchmark.models.trees import load_or_train_models
+from lgn_benchmark.robustness.variant_a import compute_rob_inf
+from lgn_benchmark.robustness.variant_b import compute_rob_l0
+from lgn_benchmark.robustness.sampling import intersect_correctly_classified, select_sample_indices
 
 _VARIANT_A_DATASETS = {"adult", "diabetes", "wdbc"}
 
@@ -125,7 +125,7 @@ def main():
                              "file exists.")
     args = parser.parse_args()
 
-    ds_mod = importlib.import_module(f"datasets.{args.dataset}")
+    ds_mod = importlib.import_module(f"lgn_benchmark.datasets.{args.dataset}")
     print(f"Loading {args.dataset} (seed={args.seed}) ...")
     X_train, X_test, y_train, y_test = ds_mod.load_for_trees(seed=args.seed)
     print(f"  train={X_train.shape}, test={X_test.shape}")

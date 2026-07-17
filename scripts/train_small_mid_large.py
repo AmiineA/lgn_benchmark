@@ -21,7 +21,7 @@ already uniquely identify which size a given file is (see MANIFEST written
 alongside).
 
 Usage:
-    python train_small_mid_large.py
+    python scripts/train_small_mid_large.py
 """
 
 import json
@@ -29,7 +29,13 @@ import os
 import subprocess
 import sys
 
+# grid_search/ is a sibling top-level directory, not part of the
+# lgn_benchmark package -- add the repo root so it's importable regardless
+# of CWD (see run_encoding_compare.py for the same fix).
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from grid_search.lgn_grid_config import TRAIN_CFG, MAX_TRAIN_SAMPLES
+
+_TRAIN_LGN_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "train_lgn.py")
 
 CONFIGS = {
     "adult":         {"small": {"l": 4, "k": 58,  "tau": 5.4},
@@ -71,7 +77,7 @@ def main():
                 continue
 
             cmd = [
-                sys.executable, "train_lgn.py",
+                sys.executable, _TRAIN_LGN_PATH,
                 "--dataset", dataset,
                 "--k", str(cfg["k"]), "--l", str(cfg["l"]), "--tau", str(cfg["tau"]),
                 "--num-iterations", str(cfg_train["num_iterations"]),

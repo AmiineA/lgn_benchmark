@@ -33,7 +33,7 @@ from torch.utils.data import DataLoader, TensorDataset
 from sklearn.preprocessing import OneHotEncoder
 from sklearn.model_selection import train_test_split
 
-from datasets.encoding import Loaders, thermometer_bits, cache_trees_loader, cache_lgn_loader
+from lgn_benchmark.datasets.encoding import Loaders, thermometer_bits, cache_trees_loader, cache_lgn_loader
 
 _URLS = [
     "https://archive.ics.uci.edu/ml/machine-learning-databases/adult/adult.data",

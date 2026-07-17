@@ -46,7 +46,7 @@ source $VENV/bin/activate
 
 cd $BENCH
 
-python run_lgn_grid_task.py --dataset "$DATASET" --task-id $SLURM_ARRAY_TASK_ID \
+python grid_search/run_lgn_grid_task.py --dataset "$DATASET" --task-id $SLURM_ARRAY_TASK_ID \
     --out grid_search/runs
 
 echo "Done: dataset=$DATASET task_id=$SLURM_ARRAY_TASK_ID"

@@ -17,7 +17,7 @@ real models in the test or depending on a saved_models/ checkpoint that
 
 import numpy as np
 
-from robustness.sampling import intersect_correctly_classified, select_sample_indices
+from lgn_benchmark.robustness.sampling import intersect_correctly_classified, select_sample_indices
 
 
 def test_intersect_across_more_than_two_models():

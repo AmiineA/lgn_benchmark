@@ -9,7 +9,7 @@ completed SAT) or with "unsat" (which would trigger audit.py's loud
 
 import warnings
 
-from robustness.audit import run_audit_queries
+from lgn_benchmark.robustness.audit import run_audit_queries
 
 
 def test_forced_timeout_recorded_as_timeout_not_sat_or_unsat():

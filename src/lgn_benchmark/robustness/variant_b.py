@@ -58,12 +58,12 @@ import z3
 from veritas.smt import VerifierTimeout
 import veritas
 
-from robustness.sampling import select_sample_indices
-from robustness.tree_verifier import (
+from lgn_benchmark.robustness.sampling import select_sample_indices
+from lgn_benchmark.robustness.tree_verifier import (
     get_layout, calibrate_addtree, validate_adversarial_example,
     CachedTreeVerifier, build_verifier_cache, DEFAULT_MAX_NODES,
 )
-from robustness.lgn_circuit import (
+from lgn_benchmark.robustness.lgn_circuit import (
     _bits_of, numeric_domain_constraint, cat_domain_constraint, flip_constraint,
     validate_adversarial_example_lgn, lgn_layout, CachedLgnCircuit,
 )
@@ -393,7 +393,7 @@ def compute_rob_l0(dataset, clf, X_test_bucket, y_test, n_classes=2,
         vc = build_verifier_cache(at, n_features, base_timeout=per_query_timeout)
         pairwise_cache = {(0, 1): vc[0], (1, 0): vc[1]}
     else:
-        from robustness.multiclass import (
+        from lgn_benchmark.robustness.multiclass import (
             get_multiclass_addtree, verify_multiclass_addtree, build_pairwise_addtree,
         )
         at = get_multiclass_addtree(clf)
@@ -587,7 +587,7 @@ def compute_rob_l0_lgn(dataset, model, meta, X_test_bits, y_test, n_classes=2,
     encoding is valid here -- L0 counts blocks, not bit-flips.
 
     Takes an already-loaded (model, meta) pair (see
-    robustness.lgn_circuit.load_lgn_checkpoint), same rationale as
+    lgn_benchmark.models.lgn.load_lgn_checkpoint), same rationale as
     compute_rob_inf_lgn."""
     numeric_encoding = meta["numeric_encoding"]
     in_dim = meta["in_dim"]

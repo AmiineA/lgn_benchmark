@@ -7,8 +7,8 @@ used by robustness_trees.py's from-scratch fallback when no persisted
 latency.
 """
 
-from datasets.wdbc import load_for_trees as load_wdbc
-from train_trees import train_all_models
+from lgn_benchmark.datasets.wdbc import load_for_trees as load_wdbc
+from lgn_benchmark.models.trees import train_all_models
 
 
 def test_time_inference_false_skips_timing_but_keeps_accuracy():

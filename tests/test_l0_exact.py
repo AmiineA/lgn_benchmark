@@ -12,10 +12,10 @@ import numpy as np
 import veritas
 from sklearn.tree import DecisionTreeClassifier
 
-from robustness.tree_verifier import (
+from lgn_benchmark.robustness.tree_verifier import (
     NumericFeature, calibrate_addtree, build_verifier_cache,
 )
-from robustness.variant_b import attack_l0
+from lgn_benchmark.robustness.variant_b import attack_l0
 
 
 def _majority_vote_clf():

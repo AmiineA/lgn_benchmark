@@ -39,7 +39,7 @@ source $VENV/bin/activate
 
 cd $BENCH
 
-python train_lgn.py \
+python scripts/train_lgn.py \
     --dataset compas \
     --k $K --l $L --tau $TAU \
     --num-iterations $NUM_ITERATIONS \

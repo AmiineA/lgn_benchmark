@@ -16,7 +16,7 @@ task (see slurm/encoding_compare_full.sh). No checkpoints saved -- only
 the results JSON, matching the rest of this comparison.
 
 Usage:
-    python run_encoding_compare_full_task.py --task-id 0..39
+    python scripts/run_encoding_compare_full_task.py --task-id 0..39
 """
 
 import argparse
@@ -24,6 +24,8 @@ import math
 import os
 import subprocess
 import sys
+
+_TRAIN_LGN_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "train_lgn.py")
 
 LARGE_CONFIGS = {
     "adult":  {"l": 5, "k": 348, "tau": 43.5},
@@ -85,7 +87,7 @@ def main():
         return
 
     cmd = [
-        sys.executable, "train_lgn.py",
+        sys.executable, _TRAIN_LGN_PATH,
         "--dataset", dataset,
         "--k", str(cfg["k"]), "--l", str(cfg["l"]), "--tau", str(cfg["tau"]),
         "--num-iterations", str(cfg_train["num_iterations"]),
