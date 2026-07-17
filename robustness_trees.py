@@ -99,6 +99,14 @@ def main():
     parser.add_argument("--per-query-timeout", type=float, default=3.0,
                         help="Variant B (L0) only: timeout for each individual "
                              "(k, other-class) solver query.")
+    parser.add_argument("--k-scan", choices=["linear", "binary"], default="linear",
+                        help="Variant B (L0) only: 'linear' (default) scans k=1..d in "
+                             "order; 'binary' integer-bisects k (O(log d) vs O(d) queries "
+                             "when no per-query timeout occurs, identical result -- see "
+                             "robustness/variant_b.py's attack_l0 docstring). Default stays "
+                             "'linear' pending a real wall-clock comparison (small-k UNSATs "
+                             "are often the cheapest queries here, so more queries isn't "
+                             "necessarily slower in practice).")
     parser.add_argument("--models-path", type=str, default=None,
                         help="Path to a *_models.joblib file saved by train_trees.py -- "
                              "loads already-fitted classifiers instead of retraining. "
@@ -205,7 +213,8 @@ def main():
         summary_b = {
             "dataset": args.dataset, "variant": "B", "seed": args.seed,
             "n_samples": args.n_samples,
-            "max_time": args.max_time, "per_query_timeout": args.per_query_timeout, "models": {},
+            "max_time": args.max_time, "per_query_timeout": args.per_query_timeout,
+            "k_scan": args.k_scan, "models": {},
         }
         for name, r in results.items():
             clf = r["clf"]
@@ -215,7 +224,7 @@ def main():
                 args.dataset, clf, X_test, y_test, n_classes=n_classes,
                 n_samples=args.n_samples, seed=args.seed, sample_indices=paired_sample_indices,
                 max_time=args.max_time, per_query_timeout=args.per_query_timeout,
-                n_params=r["n_params"],
+                n_params=r["n_params"], k_scan=args.k_scan,
             )
             if rob.get("skipped"):
                 print(f"  SKIPPED: {rob['reason']}")

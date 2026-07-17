@@ -172,14 +172,98 @@ def _changed_defs(cached_verifier, blocks):
     return changed_bools, defs
 
 
-def attack_l0(pairwise_cache, predict_fn, example, pred_class, n_classes,
-              numeric_features, cat_blocks, max_time=15.0, per_query_timeout=2.0):
+def _bisect_l0(d, probe):
     """
-    Scans k = 1, 2, ..., d (d = number of blocks), and for each k tries every
-    other class in turn (binary: n_classes=2 has exactly one other class);
-    returns the first (k, other_class) that is SAT, which is the exact
-    minimal L0 distance. See module docstring for the outcome/exact fields'
-    meaning when no flip is found.
+    Shared control flow for BOTH the tree and LGN k-scans (item 2.3):
+    probe(k) -> (status, other_class_or_None, had_timeout_this_probe) where
+    probe tries every other_class at this k, short-circuiting on the first
+    SAT (same inner-loop body the linear scan below uses), and status is
+    "sat" (some other_class flips within k changes), "unsat" (every
+    other_class confirmed not-flippable within k), or "wall" (the overall
+    max_time wall-clock budget was hit mid-probe). had_timeout_this_probe is
+    True if a per-query solver timeout occurred anywhere during this probe,
+    even if a LATER other_class then returned a genuine SAT.
+
+    SAT(k) is monotone in k (module docstring), so ordinary integer
+    bisection over [0, d] finds the smallest true k in O(log d) probes
+    instead of the linear scan's O(d) -- PROVIDED every probe consulted is
+    trustworthy. A timeout-contaminated "unsat" is NOT trustworthy (the real
+    answer might be "sat"; a timeout just means the solver didn't resolve it
+    in time), so bisection cannot safely narrow past one -- doing so anyway
+    could report a k larger than the true minimum, the same "timeouts make
+    the model look falsely more robust" failure item 1.1 eliminates on the
+    Variant A side. Rather than patch a partially-resolved bisection back
+    together, any such contamination aborts bisection entirely and asks the
+    caller to re-run its already-proven-sound linear scan from k=1 (reusing
+    the same probe/counters, so this redoes a few queries bisection already
+    made -- acceptable, since per-query timeouts are the uncommon case these
+    small circuits/small pairwise AddTrees are tuned to avoid).
+
+    Returns (status, k, other, certified):
+      ("exhausted", None, None, True)           -- k=d itself confirmed unsat.
+      ("timed_out", None, None, True)            -- wall-clock hit, no witness yet.
+      ("fallback_to_linear", None, None, False)  -- a timeout-contaminated
+                                                     probe occurred; caller
+                                                     should re-scan linearly
+                                                     from k=1.
+      ("flipped", k, other, certified)           -- witnessed flip at the
+                                                     smallest k bisection
+                                                     found; certified=False
+                                                     only when the wall-clock
+                                                     budget cut the
+                                                     minimality search short
+                                                     (a real witness, just
+                                                     not proven smallest).
+    """
+    status, other, had_timeout = probe(d)
+    if status == "wall":
+        return "timed_out", None, None, True
+    if status == "unsat":
+        if had_timeout:
+            return "fallback_to_linear", None, None, False
+        return "exhausted", None, None, True
+
+    best_k, best_other = d, other
+    lo, hi = 0, d
+    while lo + 1 < hi:
+        mid = (lo + hi) // 2
+        status, other, had_timeout = probe(mid)
+        if status == "wall":
+            return "flipped", best_k, best_other, False
+        if status == "sat":
+            best_k, best_other = mid, other
+            hi = mid
+        elif had_timeout:
+            return "fallback_to_linear", None, None, False
+        else:
+            lo = mid
+    return "flipped", best_k, best_other, True
+
+
+def attack_l0(pairwise_cache, predict_fn, example, pred_class, n_classes,
+              numeric_features, cat_blocks, max_time=15.0, per_query_timeout=2.0,
+              k_scan="linear"):
+    """
+    Finds the minimal L0 distance: for each k tries every other class in
+    turn (binary: n_classes=2 has exactly one other class).
+
+    k_scan="linear" (default): scans k = 1, 2, ..., d and returns the first
+    (k, other_class) that is SAT -- the exact minimal L0 distance, O(d)
+    solver queries in the worst case. This remains the default because it
+    hasn't been benchmarked against "binary" on real per-query cost yet
+    (small-k UNSATs are often the cheapest queries here, so a full linear
+    scan isn't necessarily slower in practice despite the larger query
+    count -- see item 2.3).
+
+    k_scan="binary": integer-bisects k instead (see _bisect_l0) -- O(log d)
+    queries when no per-query timeout occurs, identical (k, other_class,
+    outcome) result to "linear" in that case (monotonicity of SAT(k) makes
+    the two searches find the same minimum), falling back to "linear"'s own
+    code path (not a re-derivation of it) the moment a timeout is hit, so it
+    is never less sound than "linear".
+
+    See module docstring for the outcome/exact fields' meaning when no flip
+    is found.
     """
     blocks = _all_blocks(numeric_features, cat_blocks, example)
     d = len(blocks)
@@ -196,10 +280,13 @@ def attack_l0(pairwise_cache, predict_fn, example, pred_class, n_classes,
     start = time.time()
     n_timeouts = 0
     n_queries = 0
-    for k in range(1, d + 1):
+
+    def _probe(k):
+        nonlocal n_timeouts, n_queries
+        had_timeout = False
         for other in other_classes:
             if time.time() - start > max_time:
-                return _l0_result(None, None, "timed_out", n_timeouts, n_queries, d, start)
+                return "wall", None, had_timeout
             cached, changed_bools, defs = defs_by_other[other]
             constraints = defs + [z3.AtMost(*changed_bools, k)]
             try:
@@ -207,6 +294,7 @@ def attack_l0(pairwise_cache, predict_fn, example, pred_class, n_classes,
             except VerifierTimeout:
                 n_timeouts += 1
                 n_queries += 1
+                had_timeout = True
                 continue
             n_queries += 1
             if str(res) == "SAT":
@@ -216,7 +304,29 @@ def attack_l0(pairwise_cache, predict_fn, example, pred_class, n_classes,
                     xp, pred_class, predict_fn, numeric_features, cat_blocks,
                     orig_example=np.asarray(example),
                 )
-                return _l0_result(k, other, "flipped", n_timeouts, n_queries, d, start)
+                return "sat", other, had_timeout
+        return "unsat", None, had_timeout
+
+    if k_scan == "binary":
+        status, k, other, certified = _bisect_l0(d, _probe)
+        if status == "exhausted":
+            return _l0_result(None, None, "exhausted", n_timeouts, n_queries, d, start)
+        if status == "timed_out":
+            return _l0_result(None, None, "timed_out", n_timeouts, n_queries, d, start)
+        if status == "flipped":
+            res = _l0_result(k, other, "flipped", n_timeouts, n_queries, d, start)
+            if not certified:
+                res["exact"] = False
+            return res
+        # status == "fallback_to_linear": fall through to the linear scan,
+        # reusing _probe/its counters (so no queries or bookkeeping are lost).
+
+    for k in range(1, d + 1):
+        status, other, _had_timeout = _probe(k)
+        if status == "wall":
+            return _l0_result(None, None, "timed_out", n_timeouts, n_queries, d, start)
+        if status == "sat":
+            return _l0_result(k, other, "flipped", n_timeouts, n_queries, d, start)
     # Exhausted every k up to d without a flip -- see module docstring for
     # what "exhausted" + exact/not-exact means.
     return _l0_result(None, None, "exhausted", n_timeouts, n_queries, d, start)
@@ -254,10 +364,11 @@ def single_query_at_k(pairwise_cache, predict_fn, example, pred_class, other_cla
 def compute_rob_l0(dataset, clf, X_test_bucket, y_test, n_classes=2,
                     n_samples=50, seed=0, sample_indices=None,
                     max_time=15.0, per_query_timeout=2.0,
-                    n_params=None, max_nodes=DEFAULT_MAX_NODES):
+                    n_params=None, max_nodes=DEFAULT_MAX_NODES, k_scan="linear"):
     """L0 counterpart to robustness.variant_a.compute_rob_inf. Returns
     per-point exact minimal feature-touch counts plus summary stats -- see
-    module docstring for the censored-mean/outcome fields."""
+    module docstring for the censored-mean/outcome fields. k_scan: see
+    attack_l0's docstring ("linear" default, or "binary")."""
     if n_params is not None and n_params > max_nodes:
         return {
             "skipped": True,
@@ -313,7 +424,7 @@ def compute_rob_l0(dataset, clf, X_test_bucket, y_test, n_classes=2,
         res = attack_l0(
             pairwise_cache, predict_fn, X_test_bucket[i], pred_i, n_classes,
             numeric_features, cat_blocks, max_time=max_time,
-            per_query_timeout=per_query_timeout,
+            per_query_timeout=per_query_timeout, k_scan=k_scan,
         )
         res["test_index"] = int(i)
         per_sample.append(res)
@@ -385,10 +496,11 @@ def _extract_xp_lgn(circuit, m, in_dim):
 
 
 def attack_l0_lgn(circuit, model, in_dim, example_bits, pred_class, n_classes,
-                   numeric_specs, cat_specs, max_time=15.0, per_query_timeout=2.0):
-    """LGN counterpart to attack_l0 -- same linear k-scan, first-SAT-wins
-    exact search, over the same block abstraction, encoded against the
-    plain-z3 CachedLgnCircuit instead of a CachedTreeVerifier."""
+                   numeric_specs, cat_specs, max_time=15.0, per_query_timeout=2.0,
+                   k_scan="linear"):
+    """LGN counterpart to attack_l0 -- same block abstraction and same
+    k_scan="linear"/"binary" choice (see attack_l0's docstring), encoded
+    against the plain-z3 CachedLgnCircuit instead of a CachedTreeVerifier."""
     example = np.asarray(example_bits, dtype=np.float64)
     blocks = _all_blocks_lgn(numeric_specs, cat_specs, example)
     d = len(blocks)
@@ -399,22 +511,47 @@ def attack_l0_lgn(circuit, model, in_dim, example_bits, pred_class, n_classes,
     start = time.time()
     n_timeouts = 0
     n_queries = 0
-    for k in range(1, d + 1):
+
+    def _probe(k):
+        nonlocal n_timeouts, n_queries
+        had_timeout = False
         for other in other_classes:
             if time.time() - start > max_time:
-                return _l0_result(None, None, "timed_out", n_timeouts, n_queries, d, start)
+                return "wall", None, had_timeout
             cs = defs + [z3.AtMost(*changed_bools, k), flip_constraint(circuit, pred_class, other)]
             res = circuit.check(cs, per_query_timeout)
             n_queries += 1
             if res == z3.unknown:
                 n_timeouts += 1
+                had_timeout = True
                 continue
             if res == z3.sat:
                 xp = _extract_xp_lgn(circuit, circuit.model(), in_dim)
                 validate_adversarial_example_lgn(
                     xp, pred_class, model, in_dim, numeric_specs, cat_specs, orig_example=example,
                 )
-                return _l0_result(k, other, "flipped", n_timeouts, n_queries, d, start)
+                return "sat", other, had_timeout
+        return "unsat", None, had_timeout
+
+    if k_scan == "binary":
+        status, k, other, certified = _bisect_l0(d, _probe)
+        if status == "exhausted":
+            return _l0_result(None, None, "exhausted", n_timeouts, n_queries, d, start)
+        if status == "timed_out":
+            return _l0_result(None, None, "timed_out", n_timeouts, n_queries, d, start)
+        if status == "flipped":
+            res = _l0_result(k, other, "flipped", n_timeouts, n_queries, d, start)
+            if not certified:
+                res["exact"] = False
+            return res
+        # status == "fallback_to_linear": fall through, reusing _probe/counters.
+
+    for k in range(1, d + 1):
+        status, other, _had_timeout = _probe(k)
+        if status == "wall":
+            return _l0_result(None, None, "timed_out", n_timeouts, n_queries, d, start)
+        if status == "sat":
+            return _l0_result(k, other, "flipped", n_timeouts, n_queries, d, start)
     return _l0_result(None, None, "exhausted", n_timeouts, n_queries, d, start)
 
 
@@ -445,7 +582,7 @@ def single_query_at_k_lgn(circuit, model, in_dim, example_bits, pred_class, othe
 def compute_rob_l0_lgn(dataset, model, meta, X_test_bits, y_test, n_classes=2,
                         n_samples=50, seed=0, sample_indices=None,
                         max_time=15.0, per_query_timeout=2.0,
-                        encoding_size=10):
+                        encoding_size=10, k_scan="linear"):
     """LGN counterpart to compute_rob_l0 (Variant B). Either numeric
     encoding is valid here -- L0 counts blocks, not bit-flips.
 
@@ -474,7 +611,7 @@ def compute_rob_l0_lgn(dataset, model, meta, X_test_bits, y_test, n_classes=2,
         res = attack_l0_lgn(
             circuit, model, in_dim, X_test_bits[i], pred_i, n_classes,
             numeric_specs, cat_specs, max_time=max_time,
-            per_query_timeout=per_query_timeout,
+            per_query_timeout=per_query_timeout, k_scan=k_scan,
         )
         res["test_index"] = int(i)
         per_sample.append(res)

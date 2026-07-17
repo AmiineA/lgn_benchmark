@@ -96,6 +96,10 @@ def main():
                         help="Variant A only.")
     parser.add_argument("--per-query-timeout", type=float, default=3.0,
                         help="Variant B (L0) only.")
+    parser.add_argument("--k-scan", choices=["linear", "binary"], default="linear",
+                        help="Variant B (L0) only: see robustness_trees.py --k-scan help "
+                             "-- 'linear' (default) or 'binary' (O(log d) queries when no "
+                             "per-query timeout occurs, identical result).")
     args = parser.parse_args()
 
     if args.variant == "A" and args.dataset not in _VARIANT_A_DATASETS:
@@ -172,7 +176,7 @@ def main():
             args.dataset, model, meta, X_test, y_test, n_classes=n_classes,
             n_samples=args.n_samples, seed=args.seed, sample_indices=args.sample_indices,
             max_time=args.max_time, per_query_timeout=args.per_query_timeout,
-            encoding_size=encoding_size,
+            encoding_size=encoding_size, k_scan=args.k_scan,
         )
         print(f"  rob_l0_mean={rob_b['rob_l0_mean']}  rob_l0_std={rob_b['rob_l0_std']}  "
               f"(censored mean={rob_b['rob_l0_mean_censored']})  "
@@ -186,7 +190,7 @@ def main():
             "dataset": args.dataset, "variant": "B", "lgn_checkpoint": args.lgn_checkpoint,
             "numeric_encoding": numeric_encoding, "data_seed": data_seed, "sample_seed": args.seed,
             "n_samples": args.n_samples, "max_time": args.max_time,
-            "per_query_timeout": args.per_query_timeout,
+            "per_query_timeout": args.per_query_timeout, "k_scan": args.k_scan,
             **rob_b,
         }
         _save(summary_b, "l0")
