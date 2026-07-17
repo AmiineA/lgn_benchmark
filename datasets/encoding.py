@@ -13,6 +13,10 @@ and callers must use that effective count -- not n_bins -- everywhere it
 matters (encoding width, ordinal weight formulas, domain enumerations).
 """
 
+import functools
+import inspect
+import os
+
 import numpy as np
 from typing import NamedTuple, Any
 
@@ -21,6 +25,118 @@ class Loaders(NamedTuple):
     train: Any
     val: Any
     test: Any
+
+
+# ---------------------------------------------------------------------------
+# Encoded-array caching (item 2.5): load_for_trees/load_for_lgn re-parse and
+# re-encode raw source data on EVERY call -- adult re-parses ~48k UCI rows,
+# diabetes/wdbc re-fit quantile bin edges -- even though the result is a
+# pure function of (dataset, seed, and whichever of feature_encoding/
+# numeric_encoding/encoding_size/max_train_samples apply). A single
+# robustness/training run already calls this multiple times (once per model
+# trained), so caching the encoded arrays to disk turns every call after the
+# first into a plain np.load. Content-affecting only: batch_size/info_path
+# change how load_for_lgn packages its result, never what's IN it, so they
+# are deliberately excluded from the cache key.
+# ---------------------------------------------------------------------------
+
+_CACHE_ROOT = os.path.join(os.path.expanduser("~"), ".cache", "lgn_benchmark", "encoded")
+
+_KEY_FIELDS = ("seed", "feature_encoding", "numeric_encoding", "encoding_size", "max_train_samples")
+
+
+def _bound_kwargs(fn, args, kwargs):
+    bound = inspect.signature(fn).bind(*args, **kwargs)
+    bound.apply_defaults()
+    return dict(bound.arguments)
+
+
+def _cache_key(dataset_name, kind, bound):
+    parts = [dataset_name, kind]
+    for field in _KEY_FIELDS:
+        if field in bound and bound[field] is not None:
+            parts.append(f"{field}-{bound[field]}")
+    return "_".join(str(p) for p in parts)
+
+
+def cache_trees_loader(fn):
+    """Caches a load_for_trees function's 4 returned arrays to an .npz file
+    keyed by (dataset, seed, feature_encoding, encoding_size) (item 2.5).
+    Pass use_cache=False to bypass (read AND write) for a guaranteed-fresh
+    call, e.g. in a test that must exercise the real parsing/encoding path."""
+    @functools.wraps(fn)
+    def wrapper(*args, use_cache=True, **kwargs):
+        bound = _bound_kwargs(fn, args, kwargs)
+        dataset_name = fn.__module__.rsplit(".", 1)[-1]
+        key = _cache_key(dataset_name, "trees", bound)
+        path = os.path.join(_CACHE_ROOT, f"{key}.npz")
+        if use_cache and os.path.exists(path):
+            with np.load(path) as data:
+                return data["X_train"], data["X_test"], data["y_train"], data["y_test"]
+        X_train, X_test, y_train, y_test = fn(*args, **kwargs)
+        if use_cache:
+            os.makedirs(_CACHE_ROOT, exist_ok=True)
+            np.savez(path, X_train=X_train, X_test=X_test, y_train=y_train, y_test=y_test)
+        return X_train, X_test, y_train, y_test
+    return wrapper
+
+
+def _loader_arrays(loader):
+    Xs, ys = [], []
+    for xb, yb in loader:
+        Xs.append(xb.numpy())
+        ys.append(yb.numpy())
+    return np.concatenate(Xs, axis=0), np.concatenate(ys, axis=0)
+
+
+def _build_loaders(X_train, y_train, X_test, y_test, batch_size):
+    import torch
+    from torch.utils.data import DataLoader, TensorDataset
+    train_ds = TensorDataset(torch.tensor(X_train, dtype=torch.float32), torch.tensor(y_train))
+    test_ds  = TensorDataset(torch.tensor(X_test,  dtype=torch.float32), torch.tensor(y_test))
+    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True)
+    test_loader  = DataLoader(test_ds,  batch_size=batch_size, shuffle=False)
+    return Loaders(train=train_loader, val=None, test=test_loader)
+
+
+def cache_lgn_loader(fn):
+    """Caches a load_for_lgn function's underlying encoded X/y arrays (the
+    expensive part -- parsing/binarizing/bucketing) to an .npz file keyed by
+    (dataset, seed, numeric_encoding, encoding_size, max_train_samples)
+    (item 2.5), rebuilding fresh DataLoaders around the cached arrays on a
+    hit. batch_size/shuffle behavior is unaffected: shuffling happens at
+    DataLoader-iteration time from torch's own RNG, never baked into the
+    cached arrays. Pass use_cache=False to bypass, same as
+    cache_trees_loader."""
+    @functools.wraps(fn)
+    def wrapper(*args, use_cache=True, **kwargs):
+        bound = _bound_kwargs(fn, args, kwargs)
+        dataset_name = fn.__module__.rsplit(".", 1)[-1]
+        key = _cache_key(dataset_name, "lgn", bound)
+        path = os.path.join(_CACHE_ROOT, f"{key}.npz")
+        batch_size = bound.get("batch_size", 128)
+        # fn's own os.makedirs(info_path) side effect still runs even on a
+        # cache hit (some callers write into info_path later without
+        # creating it themselves first) -- cheap and idempotent either way.
+        info_path = bound.get("info_path")
+        if info_path:
+            os.makedirs(info_path, exist_ok=True)
+        if use_cache and os.path.exists(path):
+            with np.load(path) as data:
+                X_train, y_train = data["X_train"], data["y_train"]
+                X_test, y_test = data["X_test"], data["y_test"]
+                C, in_dim = int(data["C"]), int(data["in_dim"])
+        else:
+            loaders, _, _, C, in_dim = fn(*args, **kwargs)
+            X_train, y_train = _loader_arrays(loaders.train)
+            X_test, y_test = _loader_arrays(loaders.test)
+            if use_cache:
+                os.makedirs(_CACHE_ROOT, exist_ok=True)
+                np.savez(path, X_train=X_train, y_train=y_train, X_test=X_test, y_test=y_test,
+                         C=C, in_dim=in_dim)
+        loaders = _build_loaders(X_train, y_train, X_test, y_test, batch_size)
+        return loaders, None, None, C, in_dim
+    return wrapper
 
 
 # ---------------------------------------------------------------------------

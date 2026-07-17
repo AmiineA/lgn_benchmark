@@ -45,7 +45,7 @@ from torch.utils.data import DataLoader, TensorDataset
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import OneHotEncoder
 
-from datasets.encoding import Loaders, thermometer_bits, onehot_bits
+from datasets.encoding import Loaders, thermometer_bits, onehot_bits, cache_trees_loader, cache_lgn_loader
 
 _URL = "https://archive.ics.uci.edu/ml/machine-learning-databases/breast-cancer/breast-cancer.data"
 _CACHE = os.path.join(os.path.expanduser("~"), ".cache", "lgn_benchmark", "breast-cancer.data")
@@ -130,6 +130,7 @@ def _encode_all(df: pd.DataFrame, numeric_encoding: str) -> np.ndarray:
     return np.concatenate(parts, axis=1)
 
 
+@cache_lgn_loader
 def load_for_lgn(seed: int = 42, batch_size: int = 128,
                  info_path: str = "saved_models/breast_cancer",
                  numeric_encoding: str = "thermometer"):
@@ -170,6 +171,7 @@ def fit_tree_cat_encoder():
     return enc
 
 
+@cache_trees_loader
 def load_for_trees(seed: int = 42):
     """Ordered features -> integer bucket index (correct semantic order, not
     alphabetical). Nominal features -> one-hot (fit on train only).

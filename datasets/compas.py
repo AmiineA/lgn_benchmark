@@ -51,7 +51,7 @@ from torch.utils.data import DataLoader, TensorDataset
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import OneHotEncoder
 
-from datasets.encoding import Loaders, thermometer_bits, onehot_bits
+from datasets.encoding import Loaders, thermometer_bits, onehot_bits, cache_trees_loader, cache_lgn_loader
 
 _URL = "https://raw.githubusercontent.com/propublica/compas-analysis/master/compas-scores-raw.csv"
 _CACHE = os.path.join(os.path.expanduser("~"), ".cache", "lgn_benchmark", "compas-scores-raw.csv")
@@ -156,6 +156,7 @@ def get_lgn_cat_map(seed: int) -> dict:
     return cat_map
 
 
+@cache_lgn_loader
 def load_for_lgn(seed: int = 42, batch_size: int = 128,
                  info_path: str = "saved_models/compas",
                  numeric_encoding: str = "thermometer",
@@ -221,6 +222,7 @@ def fit_tree_cat_encoder(seed: int):
     return enc
 
 
+@cache_trees_loader
 def load_for_trees(seed: int = 42):
     df = _download()
     y = df["ScoreText"].map(_LABEL_MAP).values

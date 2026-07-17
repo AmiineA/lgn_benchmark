@@ -63,7 +63,9 @@ import torch
 from torch.utils.data import DataLoader, TensorDataset
 from sklearn.model_selection import train_test_split
 
-from datasets.encoding import Loaders, fit_bin_edges, bin_indices, encode_numeric_bins
+from datasets.encoding import (
+    Loaders, fit_bin_edges, bin_indices, encode_numeric_bins, cache_trees_loader, cache_lgn_loader,
+)
 
 _URL = ("https://raw.githubusercontent.com/npradaschnor/"
         "Pima-Indians-Diabetes-Dataset/master/diabetes.csv")
@@ -107,6 +109,7 @@ def get_effective_n_bins(seed: int = 42, encoding_size: int = _DEFAULT_ENCODING_
     return effective_n_bins
 
 
+@cache_lgn_loader
 def load_for_lgn(seed: int = 42, batch_size: int = 128,
                  info_path: str = "saved_models/diabetes",
                  numeric_encoding: str = "thermometer",
@@ -127,6 +130,7 @@ def load_for_lgn(seed: int = 42, batch_size: int = 128,
     return loaders, None, None, 2, X_tr_enc.shape[1]
 
 
+@cache_trees_loader
 def load_for_trees(seed: int = 42, feature_encoding: str = "ordinal",
                    encoding_size: int = _DEFAULT_ENCODING_SIZE):
     X_train, X_test, y_train, y_test = _train_split(seed)

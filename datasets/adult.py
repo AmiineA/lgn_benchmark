@@ -33,7 +33,7 @@ from torch.utils.data import DataLoader, TensorDataset
 from sklearn.preprocessing import OneHotEncoder
 from sklearn.model_selection import train_test_split
 
-from datasets.encoding import Loaders, thermometer_bits
+from datasets.encoding import Loaders, thermometer_bits, cache_trees_loader, cache_lgn_loader
 
 _URLS = [
     "https://archive.ics.uci.edu/ml/machine-learning-databases/adult/adult.data",
@@ -197,6 +197,7 @@ def _load_binary(filename, numeric_encoding):
     return X, y
 
 
+@cache_lgn_loader
 def load_for_lgn(seed: int = 42, batch_size: int = 128, info_path: str = "saved_models/adult",
                  numeric_encoding: str = "thermometer", max_train_samples: int = None):
     """seed is accepted for API compatibility but does not affect the split
@@ -241,6 +242,7 @@ def fit_tree_cat_encoder():
     return enc
 
 
+@cache_trees_loader
 def load_for_trees(seed: int = 42, feature_encoding: str = "ordinal"):
     """seed is accepted for API compatibility but does not affect the split.
 
