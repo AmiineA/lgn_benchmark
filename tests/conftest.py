@@ -7,16 +7,6 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-# The four datasets in scope. adult is by far the slowest to load (it
-# downloads and parses the UCI files on a cold cache), so tests that only need
-# *a* dataset use FAST_DATASETS and the exhaustive ones are marked `slow`.
-ALL_DATASETS = ["adult", "breast_cancer", "wdbc", "diabetes"]
-FAST_DATASETS = ["breast_cancer", "wdbc", "diabetes"]
-
-SEED = 0
-ENCODING_SIZE = 10
-
-
 def pytest_configure(config):
     config.addinivalue_line("markers", "slow: exercises every dataset / trains models")
 
@@ -54,13 +44,3 @@ def gurobi_unusable_reason() -> str | None:
     except Exception as exc:                            # noqa: BLE001
         return f"Gurobi present but unusable ({type(exc).__name__}: {exc})"
     return None
-
-
-@pytest.fixture(scope="session")
-def seed():
-    return SEED
-
-
-@pytest.fixture(scope="session")
-def encoding_size():
-    return ENCODING_SIZE

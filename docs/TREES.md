@@ -145,8 +145,8 @@ and an optional per-feature weight vector. CP and MaxSAT carry
 `_obj_scale = int(1e8)`, so a factor of 4 lands exactly on `2.5e7` — the
 fixed-point grid has ample headroom and nothing is rounded.
 
-Keep the diff against v2.0.7 in `external/OCEAN.patch`, small and readable, so
-it can be re-applied on upgrade and offered upstream.
+Every local change to the vendored v2.0.7 is listed in `external/README.md`,
+so it can be re-applied on upgrade and offered upstream.
 
 ## 6. Distance conventions — one change required
 
@@ -183,8 +183,8 @@ non-equivalence ledger.
 ## 8. Order of work
 
 1. Patch OCEAN: `ohe_cost_factor` (4, giving a 0.5 categorical switch) and
-   per-feature weights, one line per backend; keep the diff in
-   `external/OCEAN.patch`. `CATEGORICAL_SWITCH_COST` stays 0.5 and the LGN
+   per-feature weights, one line per backend; list the change in
+   `external/README.md`. `CATEGORICAL_SWITCH_COST` stays 0.5 and the LGN
    side is not touched.
 2. Build the `Mapper` from our `FeatureSpec` layout (§4, §5), with INTEGER
    level grids so the CP backend is usable.

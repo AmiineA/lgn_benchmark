@@ -7,9 +7,8 @@ convention** — so the numbers in the tables are comparable by construction
 rather than by assertion.
 
 > **Status.** Consolidated from two working repositories (`lgn_benchmark`,
-> `lgn_against_nn`). The LGN side (SAT / MILP / ClearLGN) and the OCEAN
-> dataset pipeline are in place; see `docs/PORTING_STATUS.md` for what is
-> wired and what is still being migrated.
+> `lgn_against_nn`). The LGN side (SAT / MILP / ClearLGN), the ReLU and tree
+> baselines and the OCEAN dataset pipeline are in place.
 
 ---
 

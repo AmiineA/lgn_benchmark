@@ -17,7 +17,7 @@ dependencies = [
     "difflogic==0.1.0",
     "z3-solver==4.16.0.0",
     "xgboost==3.2.0",
-    "scikit-learn==1.7.2",
+    "scikit-learn==1.5.2",
     "numpy>=1.24",
     "pandas>=2.0",
     "pyyaml>=6.0",
@@ -29,8 +29,8 @@ dependencies = [
 [project.optional-dependencies]
 # The MILP paths (LGN MILP, ClearLGN, and the ReLU baseline) need Gurobi.
 milp = ["gurobipy>=11"]
-# The ReLU baseline additionally runs OMLT in its own environment; see
-# docs/RELU_PIPELINE.md for why it is isolated rather than a dependency here.
+# The ReLU baseline additionally needs OMLT (omlt, pyomo, onnx); it is run
+# through src/lgnrob/verify/relu/omlt/entrypoint.py in a subprocess.
 figures = ["matplotlib>=3.7"]
 dev = ["pytest>=7.0"]
 

@@ -1,5 +1,11 @@
 # Non-equivalence ledger
 
+> **Note.** Some entries below cite tests (`tests/test_ledger.py`,
+> `tests/test_distance_agreement.py`, `tests/test_train_artifact.py`,
+> `tests/test_export_contract.py`) and a MACE patch from the earlier
+> `lgn_benchmark` package. They were not carried over in the consolidation,
+> so those claims are not currently guarded by a test in this repository.
+
 Every comparison in this harness is either **homogeneous** or **explicitly
 declared non-homogeneous**. Silent asymmetries are the main way a benchmark
 like this becomes wrong-but-plausible, and they are what reviewers attack.
