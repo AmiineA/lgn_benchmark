@@ -1,267 +1,183 @@
+#!/usr/bin/env python3
 """
-Train a Logic Gate Neural Network on a tabular dataset.
+Train one Logic Gate Network on the shared encoded space.
 
-Training procedure copied exactly from Petersen et al. experiments/main.py:
-  - difflogic.LogicLayer + GroupSum (same library, same layer)
-  - Iteration-based training with load_n / train / eval functions from the paper
-  - All three random seeds (torch, random, numpy) set before data loading
-  - torch.set_num_threads(1) for single-threaded, reproducible timing
-  - Inputs rounded to {0,1} during evaluation (matches paper's .round() call)
+One (dataset, k, l, tau, seed) per invocation, so a grid search is an array
+job rather than a loop inside one long process: a crashed or timed-out cell
+costs one point of the grid, not the whole sweep.
 
-All in-training evaluation (test_acc_eval_mode/test_acc_train_mode, and the
-best_test_acc_eval_mode this run ever saw) runs on the TEST loader -- there
-is no validation split -- so none of it is used for model selection; the
-saved checkpoint is always whatever is in memory after the full
---num-iterations budget, not the iteration that happened to score best.
-best_test_acc_eval_mode is reported purely as a diagnostic (e.g. to notice
-late-training regressions), not acted on.
+    python scripts/train_lgn.py --dataset compas --k 64 --l 4 --tau 10
 
-Compiled inference uses both paper tricks:
-  - Boolean vectorisation: 64 samples packed into one int64, bitwise ops
-  - Logic-gate adder: GroupSum computed via XOR/AND carry chain in C
+Follows Petersen et al.'s procedure (difflogic `LogicLayer` + `GroupSum`), and
+reads data through `lgnrob.datasets.loaders` so the network is trained on
+exactly the bits the verifier will later reason about.
 
-Usage:
-    python scripts/train_lgn.py --dataset adult         --k 100 --l 3 --seed 0
-    python scripts/train_lgn.py --dataset breast_cancer --k 100 --l 3 --seed 0
-
-Saves:
-    saved_models/<dataset>/lgn_l<l>_k<k>_seed<seed>_<enc>.pt
-    saved_models/<dataset>/lgn_l<l>_k<k>_seed<seed>_<enc>.json
+WHAT `tau` DOES, and why it is searched rather than fixed. `GroupSum` divides
+the summed class scores by `tau` before the softmax. It therefore sets how
+sharp the training signal is: too small and the softmax saturates and
+gradients vanish, too large and every class score collapses together and the
+network cannot separate them. It does not change the network's *discrete*
+behaviour at inference -- the argmax over summed gate outputs is invariant to
+a positive scale -- so tau is a pure optimisation knob, and the right value
+depends on `k` (more gates means larger raw sums). That coupling is why the
+grid is over (k, l, tau) jointly rather than tau tuned once.
 """
 
-import os
+from __future__ import annotations
+
+import argparse
 import json
 import time
-import random
-import argparse
-import importlib
+from pathlib import Path
 
 import numpy as np
 import torch
-from tqdm import tqdm
 
-# Match Petersen et al.: single-threaded for reproducible timing.
-torch.set_num_threads(1)
-
-from lgn_benchmark.models.lgn import build_lgn, compiled_accuracy, save_lgn_checkpoint
+from lgnrob.datasets.loaders import load_for_lgn
+from lgnrob.models.lgn import build_lgn, save_lgn_checkpoint
 
 
-# ---------------------------------------------------------------------------
-# Training + eval — copied from Petersen et al. experiments/main.py
-# ---------------------------------------------------------------------------
-
-def load_n(loader, n):
-    """Yield exactly n batches, cycling through loader as needed."""
-    i = 0
-    while i < n:
-        for x in loader:
-            yield x
-            i += 1
-            if i == n:
-                break
-
-
-def train(model, x, y, loss_fn, optimizer):
-    x = model(x)
-    loss = loss_fn(x, y)
-    optimizer.zero_grad()
-    loss.backward()
-    grad_norm = sum(
-        p.grad.norm().item() ** 2 for p in model.parameters() if p.grad is not None
-    ) ** 0.5
-    optimizer.step()
-    return loss.item(), grad_norm
-
-
-def eval_acc(model, loader, mode, device="cpu"):
-    """Evaluate accuracy in train or eval mode; inputs rounded to {0,1}.
-    Sample-weighted (not a mean of per-batch means): the last batch from a
-    DataLoader is frequently smaller than the rest, so averaging per-batch
-    accuracies directly would over-weight each of that batch's individual
-    samples relative to a full batch's samples."""
-    orig_mode = model.training
+def evaluate(model, loader, device) -> float:
+    model.eval()
+    correct = total = 0
     with torch.no_grad():
-        model.train(mode=mode)
-        n_correct = 0
-        n_total = 0
-        for x, y in loader:
-            preds = model(x.float().round().to(device)).argmax(-1)
-            n_correct += (preds == y.to(device)).sum().item()
-            n_total += y.shape[0]
-        model.train(mode=orig_mode)
-    return n_correct / n_total
+        for xb, yb in loader:
+            pred = model(xb.to(device).float()).argmax(-1).cpu()
+            correct += (pred == yb).sum().item()
+            total += len(yb)
+    return correct / total if total else float("nan")
 
 
-def main():
-    parser = argparse.ArgumentParser(
-        description="Train LGN (difflogic) — exact Petersen et al. procedure."
-    )
-    parser.add_argument("--dataset", choices=["adult", "breast_cancer", "compas", "wdbc", "diabetes"], required=True)
-    parser.add_argument("--k",   type=int, required=True, help="Gates per hidden layer")
-    parser.add_argument("--l",   type=int, required=True, help="Number of LogicLayer layers")
-    parser.add_argument("--tau", type=float, default=10.0, help="GroupSum temperature (default: 10)")
-    parser.add_argument("--seed", "-s", type=int, default=0)
-    parser.add_argument("--num-iterations", "-ni", type=int, default=50_000)
-    parser.add_argument("--batch-size",     "-bs", type=int, default=128)
-    parser.add_argument("--learning-rate",  "-lr", type=float, default=0.01)
-    parser.add_argument("--weight-decay",   "-wd", type=float, default=0.0)
-    parser.add_argument("--eval-freq",      "-ef", type=int, default=2_000)
-    parser.add_argument("--grad-factor",          type=float, default=1.0)
-    parser.add_argument("--out", type=str, default="saved_models")
-    parser.add_argument(
-        "--numeric-encoding", choices=["onehot", "thermometer"], default="thermometer",
-        help="How binned numeric features are encoded for LGN inputs."
-    )
-    parser.add_argument(
-        "--encoding-size", type=int, default=10,
-        help="diabetes/wdbc only (ignored, with a note, for other datasets): "
-             "nominal number of quantile bins per numeric feature. The "
-             "EFFECTIVE bucket count per feature may be smaller after "
-             "duplicate-edge deduplication (see datasets/encoding.py's "
-             "fit_bin_edges) -- this value plus the resulting layout is "
-             "recorded in the checkpoint's meta so run_robustness_lgn.py can "
-             "reconstruct the identical encoding at verification time."
-    )
-    parser.add_argument(
-        "--max-train-samples", type=int, default=None,
-        help="Cap the train split at this many rows, a fixed subsample (adult, "
-             "compas only -- ignored for other datasets). For cheap large "
-             "hyperparameter grid searches: dataset size drives iteration count "
-             "at a fixed epoch budget, not model size."
-    )
-    parser.add_argument(
-        "--no-checkpoint", action="store_true",
-        help="Skip saving the .pt model checkpoint (still saves the results JSON). "
-             "For large grid searches where only the metrics are needed."
-    )
-    args = parser.parse_args()
-
-    assert args.num_iterations % args.eval_freq == 0, (
-        f"--num-iterations ({args.num_iterations}) must be divisible by "
-        f"--eval-freq ({args.eval_freq})"
-    )
-    if args.dataset == "compas" and args.k % 3 != 0:
-        parser.error("--k must be divisible by 3 for compas (3 output classes)")
-
-    # Seed everything before any data loading or model construction.
-    torch.manual_seed(args.seed)
-    random.seed(args.seed)
-    np.random.seed(args.seed)
-
-    ds_mod    = importlib.import_module(f"lgn_benchmark.datasets.{args.dataset}")
-    info_path = os.path.join(args.out, args.dataset)
-    os.makedirs(info_path, exist_ok=True)
-
-    print(f"Loading {args.dataset} (seed={args.seed}) ...")
-    lgn_kwargs = dict(seed=args.seed, batch_size=args.batch_size, info_path=info_path,
-                      numeric_encoding=args.numeric_encoding)
-    if args.dataset in ("adult", "compas") and args.max_train_samples is not None:
-        lgn_kwargs["max_train_samples"] = args.max_train_samples
-    if args.dataset in ("diabetes", "wdbc"):
-        lgn_kwargs["encoding_size"] = args.encoding_size
-    else:
-        print(f"  note: --encoding-size is ignored for {args.dataset} (only applies to: diabetes, wdbc)")
-    loaders, _, _, C, in_dim = ds_mod.load_for_lgn(**lgn_kwargs)
-    print(f"  in_dim={in_dim}, C={C}")
-    print(vars(args))
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--dataset", required=True)
+    p.add_argument("--k", type=int, required=True, help="gates per hidden layer")
+    p.add_argument("--l", type=int, required=True, help="number of logic layers")
+    p.add_argument("--tau", type=float, default=10.0, help="GroupSum temperature")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--rung", default=None,
+                   help="small|mid|large -- recorded, not used for training, so a\n                        grid result can be grouped without re-deriving k from in_dim")
+    p.add_argument("--num-iterations", "-ni", type=int, default=2000)
+    p.add_argument("--batch-size", "-bs", type=int, default=128)
+    p.add_argument("--learning-rate", "-lr", type=float, default=0.01)
+    p.add_argument("--grad-factor", type=float, default=1.0)
+    p.add_argument("--eval-freq", type=int, default=500)
+    p.add_argument("--out", default="results/lgn")
+    p.add_argument("--no-checkpoint", action="store_true")
+    p.add_argument("--no-warmup", action="store_true",
+                   help="skip the device warm-up (see below); the recorded "
+                        "train_time_s then includes CUDA start-up cost")
+    p.add_argument("--warmup-iters", type=int, default=30)
+    args = p.parse_args(argv)
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    print(f"  device={device}")
 
-    model     = build_lgn(in_dim, C, k=args.k, l=args.l, tau=args.tau,
-                          grad_factor=args.grad_factor, device=device)
-    loss_fn   = torch.nn.CrossEntropyLoss()
-    optimizer = torch.optim.Adam(model.parameters(),
-                                 lr=args.learning_rate, weight_decay=args.weight_decay)
+    # WARM-UP, before any seeding. The first training step on CUDA pays context
+    # creation, kernel module loading and the caching allocator's first growth
+    # -- costs that belong to the process rather than to this model, and that
+    # would otherwise be charged to whichever configuration happened to run
+    # first. A throwaway model on SYNTHETIC tensors absorbs them.
+    #
+    # It runs BEFORE torch.manual_seed, and on random data rather than real
+    # batches, on purpose: the train DataLoader draws its shuffle from torch's
+    # GLOBAL RNG at iteration time, so warming up on real batches would advance
+    # that stream and silently change the batch order -- and hence the fitted
+    # network -- relative to the grid runs these results must stay comparable
+    # with. Warming first and seeding after leaves every downstream draw
+    # identical, which is asserted by tests/test_warmup_determinism.py.
+    if not args.no_warmup:
+        w_in = max(8, 2 * args.k)
+        _wm = build_lgn(w_in, 2, k=args.k, l=args.l, tau=args.tau,
+                        device=device).to(device)
+        _wo = torch.optim.Adam(_wm.parameters(), lr=args.learning_rate)
+        _wl = torch.nn.CrossEntropyLoss()
+        _wm.train()
+        for _ in range(args.warmup_iters):
+            xb = torch.randint(0, 2, (args.batch_size, w_in), device=device).float()
+            yb = torch.randint(0, 2, (args.batch_size,), device=device)
+            _wo.zero_grad()
+            _wl(_wm(xb), yb).backward()
+            _wo.step()
+        del _wm, _wo, _wl
+        if device == "cuda":
+            torch.cuda.synchronize()
 
-    best_acc              = 0.0
-    running_losses        = []
-    running_grad_norms    = []
-    train_time_total      = 0.0
-    eval_time_total       = 0.0
+    torch.manual_seed(args.seed)
+    np.random.seed(args.seed)
 
-    for i, (x, y) in tqdm(
-        enumerate(load_n(loaders.train, args.num_iterations)),
-        desc="iteration",
-        total=args.num_iterations,
-    ):
-        x = x.float().to(device)
-        y = y.to(device)
-        t0 = time.perf_counter()
-        loss, grad_norm = train(model, x, y, loss_fn, optimizer)
-        train_time_total += time.perf_counter() - t0
-        running_losses.append(loss)
-        running_grad_norms.append(grad_norm)
+    loaders, _, _, C, in_dim = load_for_lgn(
+        args.dataset, seed=args.seed, batch_size=args.batch_size)
 
-        if (i + 1) % args.eval_freq == 0:
-            t_eval = time.perf_counter()
-            test_acc_eval  = eval_acc(model, loaders.test, mode=False, device=device)
-            test_acc_train = eval_acc(model, loaders.test, mode=True,  device=device)
-            eval_time_total += time.perf_counter() - t_eval
-            mean_loss      = float(np.mean(running_losses))
-            mean_grad_norm = float(np.mean(running_grad_norms))
-            running_losses.clear()
-            running_grad_norms.clear()
+    # difflogic wires each gate to two inputs, so a layer narrower than half
+    # the input width cannot even read every input bit once. Caught here with
+    # the actual numbers rather than as an assertion inside the library.
+    if args.k * 2 < in_dim:
+        print(f"SKIP {args.dataset} k={args.k}: needs k >= {-(-in_dim // 2)} "
+              f"for in_dim={in_dim} (each gate reads 2 inputs)")
+        return 0
 
-            r = {
-                "test_acc_eval_mode":  test_acc_eval,
-                "test_acc_train_mode": test_acc_train,
-                "loss":      mean_loss,
-                "grad_norm": mean_grad_norm,
-            }
-            print(r)
+    model = build_lgn(in_dim, C, k=args.k, l=args.l, tau=args.tau,
+                      grad_factor=args.grad_factor, device=device).to(device)
+    loss_fn = torch.nn.CrossEntropyLoss()
+    opt = torch.optim.Adam(model.parameters(), lr=args.learning_rate)
 
-            if test_acc_eval > best_acc:
-                best_acc = test_acc_eval
+    t0 = time.perf_counter()
+    it = 0
+    train_iter = iter(loaders.train)
+    model.train()
+    while it < args.num_iterations:
+        try:
+            xb, yb = next(train_iter)
+        except StopIteration:
+            train_iter = iter(loaders.train)
+            continue
+        xb, yb = xb.to(device).float(), yb.to(device)
+        opt.zero_grad()
+        loss = loss_fn(model(xb), yb)
+        loss.backward()
+        opt.step()
+        it += 1
+        if args.eval_freq and it % args.eval_freq == 0:
+            print(f"  it {it:>6}  loss {loss.item():.4f}  "
+                  f"test {evaluate(model, loaders.test, device):.4f}", flush=True)
+            model.train()
+    train_time_s = time.perf_counter() - t0
 
-    train_time = train_time_total
+    test_acc = evaluate(model, loaders.test, device)
+    train_acc = evaluate(model, loaders.train, device)
 
-    # Compiled inference always on CPU — move model back before compiling
-    model.cpu()
-    test_acc, infer_time_per_sample = compiled_accuracy(model, loaders.test, in_dim)
-    print(f"Test accuracy (compiled) : {test_acc:.4f}")
-    print(f"Training time (pure)     : {train_time:.2f}s")
-    print(f"Eval time (excluded)     : {eval_time_total:.2f}s")
-    print(f"Infer time               : {infer_time_per_sample * 1e9:.2f} ns/sample")
+    out_dir = Path(args.out) / args.dataset
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stem = f"lgn_l{args.l}_k{args.k}_tau{args.tau:g}_seed{args.seed}"
 
-    enc_suffix = "thermo" if args.numeric_encoding == "thermometer" else "onehot"
-    stem       = f"lgn_l{args.l}_k{args.k}_seed{args.seed}_{enc_suffix}"
-    ckpt_path  = os.path.join(info_path, f"{stem}.pt")
-    encoding_size_meta = args.encoding_size if args.dataset in ("diabetes", "wdbc") else None
-    if not args.no_checkpoint:
-        save_lgn_checkpoint(ckpt_path, model, {
-            "dataset": args.dataset,
-            "k": args.k, "l": args.l, "tau": args.tau,
-            "numeric_encoding": args.numeric_encoding,
-            "seed": args.seed, "in_dim": in_dim, "C": C,
-            "encoding_size": encoding_size_meta,
-        })
-
-    meta = {
-        "model":   "lgn",
-        "dataset": args.dataset,
-        "k": args.k, "l": args.l, "tau": args.tau,
-        "numeric_encoding": args.numeric_encoding,
-        "seed": args.seed,
-        "encoding_size": encoding_size_meta,
-        "num_iterations": args.num_iterations,
-        "batch_size": args.batch_size,
-        "learning_rate": args.learning_rate,
-        "weight_decay": args.weight_decay,
-        "grad_factor": args.grad_factor,
-        "in_dim": in_dim, "C": C,
-        "train_time_s":             round(train_time, 4),
-        "eval_time_s":              round(eval_time_total, 4),
-        "infer_time_per_sample_ns": round(infer_time_per_sample * 1e9, 4),
-        "test_acc":                 round(test_acc, 6),
-        "best_test_acc_eval_mode":  round(best_acc, 6),
+    n_params = args.k * args.l          # one 16-way gate choice per gate
+    record = {
+        "family": "lgn", "dataset": args.dataset, "seed": args.seed,
+        "k": args.k, "l": args.l, "tau": args.tau, "in_dim": in_dim,
+        "n_classes": C, "n_gates": n_params,
+        "num_iterations": args.num_iterations, "batch_size": args.batch_size,
+        "learning_rate": args.learning_rate, "grad_factor": args.grad_factor,
+        "rung": args.rung,
+        "train_accuracy": train_acc, "test_accuracy": test_acc,
+        "train_time_s": train_time_s, "device": device,
     }
-    with open(os.path.join(info_path, f"{stem}.json"), "w") as f:
-        json.dump(meta, f, indent=2)
+
     if not args.no_checkpoint:
-        print(f"Saved checkpoint → {ckpt_path}")
-    print(f"Saved results → {os.path.join(info_path, f'{stem}.json')}")
+        ckpt = out_dir / f"{stem}.pt"
+        save_lgn_checkpoint(ckpt, model, {
+            "dataset": args.dataset, "k": args.k, "l": args.l, "tau": args.tau,
+            "seed": args.seed, "in_dim": in_dim, "C": C,
+            "numeric_encoding": "thermometer",
+        })
+        record["checkpoint"] = str(ckpt)
+        record["checkpoint_bytes"] = ckpt.stat().st_size
+
+    (out_dir / f"{stem}.json").write_text(json.dumps(record, indent=1))
+    print(f"{args.dataset} l={args.l} k={args.k} tau={args.tau:g} -> "
+          f"test {test_acc:.4f}  ({train_time_s:.1f}s)")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -1,242 +1,325 @@
+#!/usr/bin/env python3
 """
-Compute the tree-side robustness metric for the models trained by
-train_trees.py, using dtai-veritas (see robustness/tree_verifier.py,
-robustness/variant_a.py, robustness/variant_b.py for the full design
-rationale).
+Tree robustness: exact minimal counterfactual distance, same metric as the
+other two families.
 
-  Variant B -- "L0" (ALL datasets): exact minimal COUNT of feature blocks
-    (numeric or categorical, counted uniformly) that must change to flip the
-    prediction. Always computed -- it's well-defined for any set of feature
-    blocks regardless of type, so unlike Variant A there's no dataset where
-    it doesn't apply. Reported as rob_l0_mean/std.
+Runs under the OCEAN environment (Python >= 3.12), NOT the training one:
 
-  Variant A -- "fixed categoricals, ordinal distance" (adult, diabetes, wdbc
-    ONLY): weighted-L-infinity attack distance over numeric features only
-    (bucket-index distance, exactly matching an LGN's thermometer bit-flip
-    count), categorical features always held fixed. Restricted to these
-    three because it needs numeric features with a real continuous span to
-    weight by -- compas's RecSupervisionLevel and breast_cancer's "ordered"
-    features (age, tumor-size, ...) are atomic pre-binned codes with no such
-    span, so Variant A simply isn't a well-defined metric for them, not
-    merely unimplemented. Reported as rob_inf_mean/std, saved to a separate
-    `*_inf_*.json` file alongside Variant B's `*_l0_*.json`.
+    .venvs/ocean/bin/python scripts/run_robustness_trees.py --dataset compas
 
-Paired sample selection: by default (no explicit --sample-indices), this CLI
-intersects the correctly-classified test indices across EVERY model trained
-in this run (DT/RF/XGB and their tuned variants), samples once from that
-intersection, and attacks every model on the SAME points -- so the reported
-per-model means are directly comparable, not each computed on a different,
-model-specific correctly-classified subset.
+TWO METHODS, BY MODEL:
 
-Model loading: by default this CLI looks for a *_models.joblib file
-train_trees.py would have already saved for this exact --dataset/--seed
-(under --models-dir, default "saved_models") and loads it instead of
-retraining DT/RF/XGB from scratch -- retraining is fast for these small
-models, but wasteful across repeated robustness runs against the same
-trained models. Falls back to retraining (and prints a note saying so) if
-no matching file is found. --models-path overrides this entirely with an
-explicit joblib path.
+  decision_tree            leaf-box enumeration (lgnrob.verify.tree_leafbox).
+                           Exact and solver-free: a tree's leaves partition the
+                           space into axis-aligned boxes and a separable
+                           distance is minimised by clamping into one, so
+                           enumerating target-class leaves settles it in
+                           microseconds. OCEAN's explainers do not accept a
+                           bare DecisionTreeClassifier anyway.
+  random_forest, xgboost   OCEAN's MIP backend (Gurobi), 4 threads. This is the
+                           backend the ICML 2021 paper's own reported timings
+                           use, which is what makes this column comparable to
+                           the published numbers rather than merely internally
+                           consistent.
 
-`compas` (3-class) uses the pairwise class-decomposition in
-robustness/multiclass.py automatically -- dtai-veritas's SMT Verifier is
-hardcoded to single-output AddTrees, so each attacked point checks "does
-class j overtake the predicted class" for each other class in turn.
+                           MEASURED, not assumed. The CP backend was tried
+                           first and is faster on the SMALLEST dataset, which is
+                           why it was initially chosen -- but that generalised
+                           from an unrepresentative sample. On adult (100 trees,
+                           depth 5, 10 points, 4 threads): CP 5.41 s/pt vs MIP
+                           1.77 s/pt, a 3x difference, against the paper's
+                           reported 1.22 s for the same configuration. german
+                           credit is the reverse (CP 2.46 vs MIP 3.28) but is
+                           the smallest instance in the study. MIP is therefore
+                           used everywhere: it wins where cost actually matters
+                           and it is the published configuration.
 
-Usage:
-    python scripts/run_robustness_trees.py --dataset breast_cancer
-    python scripts/run_robustness_trees.py --dataset adult --n-samples 100 --max-time 10
-    python scripts/run_robustness_trees.py --dataset compas
-    python scripts/run_robustness_trees.py --dataset wdbc
-    python scripts/run_robustness_trees.py --dataset diabetes
+WHAT IS VERIFIED BEFORE ANY NUMBER IS KEPT:
+
+  * the loaded model reproduces the accuracy recorded at training time. The
+    models are pickled in the training environment and unpickled here, and a
+    silently mistranslated tree would still predict SOMETHING;
+  * the counterfactual is a VALID encoded point (thermometer monotone,
+    one-hot exactly-one) -- it is round-tripped through the bit space to check;
+  * it actually FLIPS the model;
+  * its distance under OUR metric equals what the solver reported. OCEAN
+    minimises its own objective; that this coincides with the LGN and ReLU
+    metric is the entire homogeneity claim, so it is checked per point rather
+    than argued once.
+
+THE CATEGORICAL COST. OCEAN halves one-hot blocks by default, charging 1.0 per
+switch; this project charges 0.5. `external/OCEAN.patch` changes the divisor
+from 2 to 4 in all three backends. If that patch is not applied, the check
+above fires on the first categorical flip rather than reporting distances that
+are quietly twice the LGN's.
+
+THE NUMERIC WEIGHTS, which are a SEPARATE patch and were missing from the MIP
+backend. Upstream reads the per-block weights (1/(n_buckets-1), so a full-range
+traversal costs 1.0) only in `ocean/cp/_model.py`; `ocean/mip/_model.py` had the
+categorical divisor but summed its L1 terms UNWEIGHTED. Switching backends
+without patching that would have silently minimised a different objective --
+still "optimal", still flipping the model, just optimal for the wrong metric.
+Both backends now apply the same weights, verified by MIP reproducing CP's
+distances exactly on every shared point, and by the per-point objective check
+below.
 """
 
-import os
-import json
+from __future__ import annotations
+
 import argparse
-import importlib
+import json
+import os
+import sys
+import time
+from pathlib import Path
 
-import numpy as np
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "scripts"))
+sys.path.insert(0, str(REPO / "src"))
+sys.path.insert(0, str(REPO / "external" / "OCEAN"))
 
-from lgn_benchmark.models.trees import load_or_train_models
-from lgn_benchmark.robustness.variant_a import compute_rob_inf
-from lgn_benchmark.robustness.variant_b import compute_rob_l0
-from lgn_benchmark.robustness.sampling import intersect_correctly_classified, select_sample_indices
+import numpy as np  # noqa: E402
 
-_VARIANT_A_DATASETS = {"adult", "diabetes", "wdbc"}
+from tree_config import MODELS  # noqa: E402
 
-# Numeric feature encoding for tree models is always "ordinal" (bucket index)
-# -- never a CLI choice -- for homogeneity with LGN, which only ever sees
-# binned inputs. Embedded in the output filename stem for symmetry with the
-# LGN CLI's lgn_{numeric_encoding}_{tag}_seed{seed}.json naming.
-_FEATURE_ENCODING = "ordinal"
+from lgnrob.config_lgn import CATEGORICAL_SWITCH_COST  # noqa: E402
+from lgnrob.datasets.loaders import load_encoded  # noqa: E402
+from lgnrob.datasets.ocean import DATASETS, seed_tag  # noqa: E402
+from lgnrob.models.tree_features import (bits_from_tree_matrix, build_mapper,  # noqa: E402
+                                         tree_matrix, weights_for)
+
+SEL = REPO / "results" / "selected_models" / "trees"
+# LGNROB_ROBUSTNESS_DIR lets the Narval rerun write beside, not over, earlier results.
+OUT = REPO / os.environ.get("LGNROB_ROBUSTNESS_DIR", "results/robustness") / "trees"
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--dataset", choices=["adult", "breast_cancer", "compas", "diabetes", "wdbc"],
-                        required=True)
-    parser.add_argument("--variant", choices=["A", "B"], default="B",
-                        help="A: fixed categoricals, ordinal distance (adult/diabetes/wdbc) "
-                             "B (default): L0 feature-block count (any dataset).")
-    parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--out", type=str, default="robustness_runs")
-    parser.add_argument("--n-samples", type=int, default=50,
-                        help="Correctly-classified test points to attack per model "
-                             "(random subsample from the intersection of every trained "
-                             "model's correctly-classified points; ignored if "
-                             "--sample-indices is given).")
-    parser.add_argument("--sample-indices", type=int, nargs="+", default=None,
-                        help="Explicit test-set row indices to attack instead of a random "
-                             "paired subsample, e.g. --sample-indices 12 47 803. Any index "
-                             "that isn't correctly classified by a given model is skipped "
-                             "for that model and reported.")
-    parser.add_argument("--max-time", type=float, default=5.0,
-                        help="Variant A: total time budget per attacked point, shared "
-                             "across binary-search steps. Variant B (L0): total time "
-                             "budget per attacked point across the whole k-scan.")
-    parser.add_argument("--start-delta", type=float, default=1.5,
-                        help="Variant A only: initial (maximum) weighted L-infinity "
-                             "search budget.")
-    parser.add_argument("--num-steps", type=int, default=10,
-                        help="Variant A only: binary-search steps per attacked point.")
-    parser.add_argument("--per-query-timeout", type=float, default=3.0,
-                        help="Variant B (L0) only: timeout for each individual "
-                             "(k, other-class) solver query.")
-    parser.add_argument("--k-scan", choices=["linear", "binary"], default="linear",
-                        help="Variant B (L0) only: 'linear' (default) scans k=1..d in "
-                             "order; 'binary' integer-bisects k (O(log d) vs O(d) queries "
-                             "when no per-query timeout occurs, identical result -- see "
-                             "robustness/variant_b.py's attack_l0 docstring). Default stays "
-                             "'linear' pending a real wall-clock comparison (small-k UNSATs "
-                             "are often the cheapest queries here, so more queries isn't "
-                             "necessarily slower in practice).")
-    parser.add_argument("--models-path", type=str, default=None,
-                        help="Path to a *_models.joblib file saved by train_trees.py -- "
-                             "loads already-fitted classifiers instead of retraining or "
-                             "auto-discovering one under --models-dir. Must have been "
-                             "trained on the same --dataset/--seed.")
-    parser.add_argument("--models-dir", type=str, default="saved_models",
-                        help="Where to look for an already-trained *_models.joblib file "
-                             "(train_trees.py's own --out default) before retraining -- "
-                             "see module docstring. Ignored if --models-path is given.")
-    parser.add_argument("--force-retrain", action="store_true",
-                        help="Skip auto-discovery under --models-dir and always retrain "
-                             "DT/RF/XGB from scratch, even if a matching *_models.joblib "
-                             "file exists.")
-    args = parser.parse_args()
+def shared_distance(specs, x0_bits, x_bits) -> float:
+    """The one metric. Weighted ordinal distance on thermometer blocks,
+    CATEGORICAL_SWITCH_COST per one-hot change -- byte for byte what
+    `lgn_milp._numeric_l1_expr` sums and what the ReLU cost terms encode
+    (verified numerically to 1.8e-15 across all six datasets)."""
+    x0 = np.asarray(x0_bits, dtype=np.float64).ravel()
+    x = np.asarray(x_bits, dtype=np.float64).ravel()
+    tot = 0.0
+    for s in specs:
+        a, b = x0[s.start:s.stop], x[s.start:s.stop]
+        if s.encoding == "thermometer":
+            span = s.n_buckets - 1
+            w = 1.0 / span if span > 0 else 0.0
+            tot += w * abs(b.sum() - a.sum())
+        elif int(np.argmax(a)) != int(np.argmax(b)):
+            tot += CATEGORICAL_SWITCH_COST
+    return float(tot)
 
-    ds_mod = importlib.import_module(f"lgn_benchmark.datasets.{args.dataset}")
-    print(f"Loading {args.dataset} (seed={args.seed}) ...")
-    X_train, X_test, y_train, y_test = ds_mod.load_for_trees(seed=args.seed)
-    print(f"  train={X_train.shape}, test={X_test.shape}")
 
-    results = load_or_train_models(
-        args.dataset, args.seed, X_train, X_test, y_train, y_test, _FEATURE_ENCODING,
-        models_path=args.models_path, models_dir=args.models_dir,
-        force_retrain=args.force_retrain, time_inference=False,
-    )
+def _valid_encoding(specs, bits) -> bool:
+    b = np.asarray(bits).ravel()
+    for s in specs:
+        seg = b[s.start:s.stop]
+        if s.encoding == "thermometer":
+            if any(seg[i + 1] > seg[i] for i in range(len(seg) - 1)):
+                return False
+        elif abs(seg.sum() - 1) > 1e-9:
+            return False
+    return True
 
-    out_dir = os.path.join(args.out, args.dataset)
-    os.makedirs(out_dir, exist_ok=True)
 
-    n_classes = len(set(y_train.tolist()))
-    if args.variant == "A" and args.dataset not in _VARIANT_A_DATASETS:
-        raise SystemExit(
-            f"--variant=A is not defined for {args.dataset!r} (only "
-            f"{sorted(_VARIANT_A_DATASETS)} have numeric features with a real continuous "
-            f"span to weight -- see module docstring). Use --variant=B."
-        )
-    run_variant_a = args.variant == "A"
-    run_variant_b = args.variant == "B"
+def _atomic_write(path: Path, payload: dict) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, indent=1))
+    tmp.replace(path)
 
-    # Paired sample selection (see module docstring / item 1.9): intersect
-    # every trained model's own correctly-classified indices, sample once,
-    # attack every model on the SAME points -- unless the caller already
-    # gave an explicit --sample-indices, which is used as-is per model.
-    if args.sample_indices is not None:
-        paired_sample_indices = args.sample_indices
-    else:
-        correct_idx_by_model = {
-            name: np.where(r["clf"].predict(X_test) == y_test)[0]
-            for name, r in results.items()
-        }
-        intersected = intersect_correctly_classified(correct_idx_by_model)
-        paired_sample_indices, _ = select_sample_indices(intersected, args.n_samples, args.seed)
-        print(f"  paired sample: {len(paired_sample_indices)} points correctly classified "
-              f"by all {len(results)} trained models")
 
-    def _save(summary, tag):
-        stem = f"trees_{_FEATURE_ENCODING}_{tag}_seed{args.seed}"
-        results_path = os.path.join(out_dir, f"{stem}.json")
-        with open(results_path, "w") as f:
-            json.dump(summary, f, indent=2)
-        print(f"\nSaved -> {results_path}")
+def solve_leafbox(clf, cols, specs, x_row, x0_bits):
+    from lgnrob.verify.tree_leafbox import minimal_counterfactual
 
-    if run_variant_a:
-        summary_a = {
-            "dataset": args.dataset, "variant": "A", "seed": args.seed,
-            "feature_encoding": _FEATURE_ENCODING, "n_samples": args.n_samples,
-            "max_time": args.max_time, "start_delta": args.start_delta,
-            "num_steps": args.num_steps, "models": {},
-        }
-        for name, r in results.items():
-            clf = r["clf"]
-            print(f"\nAttacking {name} (test_acc={r['test_acc']:.4f}, n_params={r['n_params']}) "
-                  f"[Variant A] ...")
-            rob = compute_rob_inf(
-                args.dataset, clf, X_test, y_test,
-                n_samples=args.n_samples, seed=args.seed, sample_indices=paired_sample_indices,
-                start_delta=args.start_delta, max_time=args.max_time,
-                num_steps=args.num_steps, n_params=r["n_params"],
-            )
-            if rob.get("skipped"):
-                print(f"  SKIPPED: {rob['reason']}")
-            else:
-                print(f"  rob_inf_mean={rob['rob_inf_mean']:.4f}  "
-                      f"rob_inf_std={rob['rob_inf_std']:.4f}  "
-                      f"(sound, witnessed-only; optimistic mean="
-                      f"{rob['rob_inf_mean_optimistic']:.4f})  "
-                      f"({rob['n_samples']}/{rob['n_correct']} correctly-classified points "
-                      f"attacked, {rob['n_witnessed']} witnessed, {rob['n_censored']} censored, "
-                      f"{rob['n_timeout_contaminated']} timeout-contaminated)")
-                if rob["skipped_incorrect"]:
-                    print(f"  (skipped requested indices not correctly classified: "
-                          f"{rob['skipped_incorrect']})")
-            summary_a["models"][name] = {"test_acc": r["test_acc"], "n_params": r["n_params"], **rob}
-        _save(summary_a, "inf")
+    t0 = time.perf_counter()
+    r = minimal_counterfactual(clf, cols, specs, x_row)
+    wall = time.perf_counter() - t0
+    out = {"robust": r["robust"], "distance": r["distance"],
+           "pipeline_s": wall, "t_total_wall": wall,
+           "n_leaves": r["n_leaves"], "n_target_leaves": r["n_target_leaves"],
+           "method": "leafbox"}
+    if not r["robust"]:
+        cf_bits = bits_from_tree_matrix(specs, np.asarray(r["witness"])[None, :], cols)[0]
+        out["witness_valid"] = _valid_encoding(specs, cf_bits)
+        out["distance_recomputed"] = shared_distance(specs, x0_bits, cf_bits)
+    return out
 
-    if run_variant_b:
-        summary_b = {
-            "dataset": args.dataset, "variant": "B", "seed": args.seed,
-            "n_samples": args.n_samples,
-            "max_time": args.max_time, "per_query_timeout": args.per_query_timeout,
-            "k_scan": args.k_scan, "models": {},
-        }
-        for name, r in results.items():
-            clf = r["clf"]
-            print(f"\nAttacking {name} (test_acc={r['test_acc']:.4f}, n_params={r['n_params']}) "
-                  f"[Variant B / L0] ...")
-            rob = compute_rob_l0(
-                args.dataset, clf, X_test, y_test, n_classes=n_classes,
-                n_samples=args.n_samples, seed=args.seed, sample_indices=paired_sample_indices,
-                max_time=args.max_time, per_query_timeout=args.per_query_timeout,
-                n_params=r["n_params"], k_scan=args.k_scan,
-            )
-            if rob.get("skipped"):
-                print(f"  SKIPPED: {rob['reason']}")
-            else:
-                print(f"  rob_l0_mean={rob['rob_l0_mean']}  rob_l0_std={rob['rob_l0_std']}  "
-                      f"(censored mean={rob['rob_l0_mean_censored']})  "
-                      f"({rob['n_samples']}/{rob['n_correct']} correctly-classified points "
-                      f"attacked, {rob['n_witnessed']} witnessed, "
-                      f"{rob['n_unflippable_exhausted']} confirmed unflippable, "
-                      f"{rob['n_inconclusive_timeout']} inconclusive)")
-                if rob["skipped_incorrect"]:
-                    print(f"  (skipped requested indices not correctly classified: "
-                          f"{rob['skipped_incorrect']})")
-            summary_b["models"][name] = {"test_acc": r["test_acc"], "n_params": r["n_params"], **rob}
-        _save(summary_b, "l0")
+
+def solve_ocean(explainer, clf, cols, specs, x_row, x0_bits, pred, timeout):
+    t0 = time.perf_counter()
+    try:
+        exp = explainer.explain(x_row, y=1 - pred, norm=1,
+                                max_time=int(timeout), num_workers=4)
+    except Exception as exc:                       # noqa: BLE001
+        return {"robust": None, "distance": None, "status": "error",
+                "error": f"{type(exc).__name__}: {exc}"[:300],
+                "pipeline_s": time.perf_counter() - t0,
+                "t_total_wall": time.perf_counter() - t0, "method": "ocean_mip"}
+    wall = time.perf_counter() - t0
+
+    cf = np.asarray(getattr(exp, "x", exp), dtype=np.float64).ravel()
+    cf_bits = bits_from_tree_matrix(specs, cf[None, :], cols)[0]
+    d = shared_distance(specs, x0_bits, cf_bits)
+    new_pred = int(clf.predict(cf[None, :])[0])
+
+    # OCEAN's OWN objective value, and the point of comparing it: OCEAN
+    # minimises its objective, not ours. If the two differ, the point it
+    # returns is optimal for a different metric and `d` is only an UPPER
+    # BOUND on the true minimum under ours -- which would look like a
+    # perfectly ordinary distance. The one place they can diverge is the
+    # categorical cost (upstream charges 1.0 per switch, this project 0.5),
+    # so this check is what actually validates external/OCEAN.patch, and it
+    # can only fire on a dataset that HAS categorical blocks.
+    try:
+        obj = float(explainer.get_objective_value())
+    except Exception:                              # noqa: BLE001
+        obj = None
+    return {
+        "robust": False, "distance": d, "status": "optimal",
+        "exact": True, "method": "ocean_mip",
+        "objective_self_reported": obj,
+        "objective_matches_metric": (None if obj is None
+                                     else bool(abs(obj - d) <= 1e-6)),
+        "witness_valid": _valid_encoding(specs, cf_bits),
+        "flip_to_class": new_pred,
+        "pipeline_s": wall, "t_total_wall": wall,
+    }
+
+
+def run_one(dataset, model_name, seed, indices, time_limit, verbose=True):
+    import joblib
+
+    d_in = SEL / model_name / dataset
+    stem = f"{model_name}_seed{seed}"
+    ck, recp = d_in / f"{stem}.joblib", d_in / f"{stem}.json"
+    if not (ck.is_file() and recp.is_file()):
+        print(f"  {model_name}: missing {ck.name} -- run scripts/train_trees.py")
+        return
+    trec = json.loads(recp.read_text())
+
+    enc = load_encoded(dataset, seed=seed)
+    X, cols = tree_matrix(enc.specs, enc.X_test)
+    Xb = np.asarray(enc.X_test)
+    clf = joblib.load(ck)
+
+    # The model is pickled in the training environment and unpickled here under
+    # a different interpreter. A version drift that silently altered the tree
+    # would still predict something, so agreement with the recorded accuracy is
+    # checked before any distance is computed.
+    acc = float((clf.predict(X) == enc.y_test).mean())
+    if abs(acc - trec["test_accuracy"]) > 1e-9:
+        raise AssertionError(
+            f"{dataset}/{model_name}/seed{seed}: loaded model scores {acc:.10f} "
+            f"but training recorded {trec['test_accuracy']:.10f} -- the "
+            f"unpickled model is not the one that was measured")
+
+    OUT.mkdir(parents=True, exist_ok=True)
+    path = OUT / f"{dataset}__{model_name}{seed_tag(seed)}.json"
+    payload = json.loads(path.read_text()) if path.is_file() else {
+        "dataset": dataset, "model": model_name, "seed": seed,
+        "label": model_name, "n_nodes": trec["n_nodes"],
+        "objective": "l1", "time_limit_s": time_limit,
+        "cat_switch_cost": CATEGORICAL_SWITCH_COST, "points": [],
+    }
+    done = {p["test_index"] for p in payload["points"]}
+    todo = [i for i in indices if i not in done]
+    if not todo:
+        print(f"  {model_name:<15}already complete ({len(done)} pts)")
+        return
+
+    explainer = None
+    if model_name != "decision_tree":
+        from ocean import MixedIntegerProgramExplainer
+
+        mapper = build_mapper(enc.specs, cols=cols)
+        if model_name == "xgboost":
+            # A booster fitted on a numpy array names its features f0, f1, ...
+            # and OCEAN resolves split features by NAME against the mapper, so
+            # it cannot find them. The names it expects are the mapper's own:
+            # the block name for a scalar feature, "<block> <code>" for a
+            # one-hot dummy.
+            clf.get_booster().feature_names = [
+                c.block if c.kind != "onehot" else f"{c.block} {c.category}"
+                for c in cols]
+        explainer = MixedIntegerProgramExplainer(clf, mapper=mapper)
+        # Per-block weights, so OCEAN minimises OUR metric rather than an
+        # unweighted bucket distance. Consumed by the patched objective in
+        # BOTH backends (ocean/mip/_model.py and ocean/cp/_model.py); the
+        # per-point objective check below fires if it is ever not applied.
+        # Safe to attach after construction in either backend: the objective
+        # depends on the query point, so it is rebuilt on every explain().
+        explainer._feature_weights = weights_for(enc.specs)
+
+    preds = clf.predict(X)
+    t_start = time.perf_counter()
+    for n, i in enumerate(todo, 1):
+        pred = int(preds[i])
+        if model_name == "decision_tree":
+            rec = solve_leafbox(clf, cols, enc.specs, X[i], Xb[i])
+        else:
+            rec = solve_ocean(explainer, clf, cols, enc.specs, X[i], Xb[i],
+                              pred, time_limit)
+        rec.update(test_index=int(i), true_label=int(enc.y_test[i]),
+                   pred_class=pred)
+
+        if rec.get("distance") is not None:
+            if not rec.get("witness_valid", True):
+                raise AssertionError(
+                    f"{dataset}/{model_name}/idx={i}: counterfactual is not a "
+                    f"valid encoded point")
+            if rec.get("flip_to_class") is not None and rec["flip_to_class"] == pred:
+                raise AssertionError(
+                    f"{dataset}/{model_name}/idx={i}: counterfactual does not "
+                    f"flip the model")
+            if rec.get("objective_matches_metric") is False:
+                raise AssertionError(
+                    f"{dataset}/{model_name}/idx={i}: OCEAN minimised "
+                    f"{rec['objective_self_reported']} but the witness measures "
+                    f"{rec['distance']} under the shared metric. The two "
+                    f"objectives differ, so this distance is an upper bound, "
+                    f"not the minimum -- check external/OCEAN.patch is applied.")
+            dr = rec.get("distance_recomputed")
+            if dr is not None and abs(dr - rec["distance"]) > 1e-9:
+                raise AssertionError(
+                    f"{dataset}/{model_name}/idx={i}: reported {rec['distance']} "
+                    f"but the witness measures {dr} under the shared metric")
+        payload["points"].append(rec)
+        _atomic_write(path, payload)
+        if verbose and (n % 10 == 0 or n == len(todo)):
+            el = time.perf_counter() - t_start
+            print(f"  {model_name:<15}{n}/{len(todo)} pts  {el:6.1f}s "
+                  f"({el/n:.3f}s/pt)", flush=True)
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--dataset", action="append")
+    p.add_argument("--model", action="append", choices=MODELS)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--time-limit", type=float, default=60.0)
+    p.add_argument("--limit", type=int, default=None)
+    args = p.parse_args(argv)
+
+    for v in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
+        os.environ.setdefault(v, "1")
+
+    for ds in (args.dataset or list(DATASETS)):
+        ip = REPO / "results" / "instances" / f"{ds}{seed_tag(args.seed)}.json"
+        if not ip.is_file():
+            print(f"{ds}: no instance set")
+            continue
+        idxs = json.loads(ip.read_text())["indices"]
+        if args.limit:
+            idxs = idxs[:args.limit]
+        print(f"{ds}  ({len(idxs)} points)")
+        for model in (args.model or list(MODELS)):
+            run_one(ds, model, args.seed, idxs, args.time_limit)
+    print(f"\nwrote {OUT}/<dataset>__<model>.json")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

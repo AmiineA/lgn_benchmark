@@ -1,159 +1,125 @@
-# lgn_benchmark
+# Logic Gate Networks are verification-friendly
 
-Benchmarks Logic Gate Networks (LGNs) against tree ensembles (Decision Tree,
-Random Forest, XGBoost) on tabular datasets: predictive accuracy, inference
-latency, and formal adversarial robustness (Z3-verified minimal attack
-distance).
+Code and experiments for the paper. One repository, one pipeline: every model
+family is trained on the **same discretized inputs**, attacked on the **same
+points**, under the **same distance metric**, and timed under the **same
+convention** — so the numbers in the tables are comparable by construction
+rather than by assertion.
 
-## Setup
+> **Status.** Consolidated from two working repositories (`lgn_benchmark`,
+> `lgn_against_nn`). The LGN side (SAT / MILP / ClearLGN) and the OCEAN
+> dataset pipeline are in place; see `docs/PORTING_STATUS.md` for what is
+> wired and what is still being migrated.
 
-```bash
-pip install -e .
+---
+
+## What is measured
+
+Six datasets × nine models × six columns.
+
+| | |
+|---|---|
+| **Models** | 3 LGN sizes · 3 ReLU sizes · 3 tree methods (decision tree, random forest, XGBoost) |
+| **Columns** | training time · memory footprint of the saved model · inference time · accuracy · robustness distance (p25/p50/p75) · robustness compute time (p10/p50/p90) |
+
+## Verification methods
+
+The paper presents three ways to certify an LGN's minimal adversarial
+distance, in increasing order of sophistication:
+
+1. **SAT** (`lgnrob.verify.sat`) — encode the circuit into Z3 and binary-search
+   the achievable-distance grid. `l1.py` sums block costs through an adder
+   tree; `linf.py` maxes them.
+2. **MILP** (`lgnrob.verify.milp`) — the mixed-integer program. Gate variables
+   are continuous and forced integral by the convex-hull gate constraints, so
+   the only true binaries are the input bits.
+3. **ClearLGN** (`lgnrob.verify.clearlgn`) — a certified layerwise *reduction*
+   on top of the MILP. An upper bound `β` from a cheap heuristic attack
+   constrains the search: within distance `β` most input bits cannot change,
+   so most gates are constant and can be deleted, leaving a much smaller
+   circuit with the **same** optimal value.
+
+ClearLGN is an ablation ladder, not a monolith —
+`base → freezing → box_fixing → pair_test → loop` — with five interchangeable
+initializers for `β` (`solver_only`, `nearest_opposite`, `random_sampling`,
+`radius_enumeration`, `greedy_margin`), so any speedup is attributable to a
+specific component.
+
+The **ReLU baseline** (`lgnrob.verify.relu`) is OMLT's `ReluBigMFormulation`
+solved with Gurobi — the big-M encoding of Fischetti & Jo (2018). It is the
+only ReLU method in the study, chosen because it is the one that is
+homogeneous with the LGN MILP: same discrete feasible set, same weighted
+metric, same tie-break rule, same solver, same settings. Three other verifiers
+(α,β-CROWN, MIPVerify.jl, MACE) were integrated and then excluded on stated
+grounds — see [`docs/NON_EQUIVALENCES.md`](docs/NON_EQUIVALENCES.md).
+
+## Datasets
+
+Six of the eight benchmark datasets from **OCEAN** (Parmentier & Vidal, *Optimal
+Counterfactual Explanations in Tree Ensembles*, ICML 2021), vendored verbatim
+from [github.com/vidalt/OCEAN](https://github.com/vidalt/OCEAN) at tag
+`v1.0.1`.
+
+| | dataset | rows | features | encoded bits |
+|---|---|---:|---:|---:|
+| AD | Adult | 45,222 | 11 | 58 |
+| CC | Credit Card Default | 29,623 | 14 | 62 |
+| CP | COMPAS | 5,278 | 5 | 12 |
+| GC | German Credit | 1,000 | 9 | 48 |
+| PH | Phishing | 11,055 | 30 | 44 |
+| ST | Students Performance | 395 | 30 | 79 |
+
+Online News (~389 encoded bits) and Spambase (~513) are **excluded**: both
+exceed the width the verification side can afford at the larger model sizes,
+and neither adds a modelling regime the other six do not cover.
+
+The CSVs are self-describing — row 0 declares each feature's type
+(`N`umeric / `D`iscrete / `C`ategorical / `B`inary), row 1 its actionability —
+so one loader serves all six. **Actionability is recorded but never enforced**:
+this study measures unconstrained minimal adversarial distance, and applying
+OCEAN's action constraints would make these numbers answer a different
+question than the LGN and ReLU numbers beside them.
+
+### The encoded space
+
+Every model sees these bits and nothing else — training, inference, accuracy
+and verification alike.
+
+```
+numeric / discrete   thermometer over quantile bins, n-1 bits for n buckets,
+                     bit[i] = 1 iff bucket > i   (Hamming = bucket distance)
+categorical          one-hot, one bit per observed category
+binary               one bit, passed through
 ```
 
-Installs the `lgn_benchmark` package (`src/lgn_benchmark/`) in editable mode
-with every pinned dependency from `pyproject.toml` -- `dtai-veritas` is the
-tree-ensemble verification library (`pip install dtai-veritas` -- the plain
-`pip install veritas` on PyPI is an unrelated package); `difflogic` is
-Petersen et al.'s Logic Gate Network library.
+Bin edges are fit on the **train split only** and deduplicated, so the
+*effective* bucket count can be smaller than the nominal 10 — every width,
+weight and domain enumeration uses the effective count.
 
-Run the test suite before relying on a fresh checkout:
-
-```bash
-pytest tests/
-```
+**Distance**: `w_j = 1/(n_buckets_j − 1)` per ordinal feature, 0.5 per
+categorical switch; L1 sums over blocks, L∞ maxes.
 
 ## Layout
 
 ```
-src/lgn_benchmark/   # the installable package: datasets/, models/ (LGN +
-                      # tree model construction, checkpoint IO), robustness/
-                      # (verification), config.py
-scripts/              # thin CLIs -- train_lgn.py, train_trees.py,
-                      # run_robustness_lgn.py, run_robustness_trees.py,
-                      # run_robustness_paired.py, aggregate*.py, run_*.py
-grid_search/          # LGN hyperparameter grid search (own runner/aggregator)
-slurm/                # SLURM job scripts (invoke scripts/*.py from repo root)
-tests/                # pytest suite
+src/lgnrob/
+  datasets/ocean.py       the six OCEAN datasets: read, split, bin, encode
+  datasets/raw/*.csv      vendored OCEAN CSVs (cited, unmodified)
+  models/lgn.py           LGN training and checkpoints
+  models/relu.py          MLP training on the encoded bits
+  models/trees.py         decision tree / random forest / XGBoost
+  verify/sat/             Z3 + binary search over the achievable grid
+  verify/milp/            the LGN MILP
+  verify/clearlgn/        the certified reduction + initializers
+  verify/relu/            OMLT + Gurobi, the homogeneous ReLU baseline
+  benchmark/              the unified table
+scripts/                  CLIs
+docs/NON_EQUIVALENCES.md  every declared non-homogeneity, with its bias
 ```
 
-All CLIs are run from the repo root, e.g. `python scripts/train_lgn.py ...`
--- see each script's own module docstring for its full usage.
+## Citing
 
-## Datasets
-
-| Dataset | Type | Classes | Numeric features | Categorical features | Split |
-|---|---|---|---|---|---|
-| adult | UCI Adult Income | 2 | 4 (bucketed) | 8 (one-hot) | fixed UCI train/test files |
-| breast_cancer | UCI Breast Cancer (Ljubljana) | 2 | 4 (pre-binned ordinal codes) | 5 (one-hot) | hardcoded `random_state=0`, 75/25 |
-| compas | ProPublica COMPAS | 3 | 1 (raw ordinal code) | 5 (one-hot) | seed-dependent, 80/20 |
-| diabetes | Pima Indians Diabetes | 2 | 8 (quantile-binned) | 0 | seed-dependent, 80/20 |
-| wdbc | UCI Breast Cancer Wisconsin (Diagnostic) | 2 | 30 (quantile-binned) | 0 | seed-dependent, 80/20 |
-
-## Seed semantics
-
-`--seed` does not mean the same thing for every dataset:
-
-| Dataset | What `--seed` controls |
-|---|---|
-| adult | Nothing -- the UCI `adult.data`/`adult.test` files are a fixed, predefined partition. Multi-seed std across this dataset measures init-only variance (model training randomness), not split variance. |
-| breast_cancer | Nothing -- `load_for_trees`/`load_for_lgn` hardcode `random_state=0` regardless of the `seed` argument, matching the original paper's exact partition. Same init-only-variance caveat as adult. |
-| compas, diabetes, wdbc | The train/test split itself (`train_test_split(..., random_state=seed)`), in addition to model init. Multi-seed std across these three measures BOTH split and init variance. |
-
-Averaging a std across all five datasets as if it measured one consistent
-thing would be misleading -- state which kind of variance a given number
-represents.
-
-## Robustness metrics
-
-Two robustness variants (see `robustness/variant_a.py` and
-`robustness/variant_b.py` module docstrings for the full design rationale):
-
-- **Variant A** ("fixed categoricals, ordinal distance", adult/diabetes/wdbc
-  only): weighted-L-infinity attack distance over numeric features, bucket-
-  index distance -- exactly an LGN thermometer encoding's bit-flip count
-  under the same per-feature weight. Categorical features always held
-  fixed. Undefined for compas/breast_cancer: their "ordered" features are
-  atomic pre-binned codes with no continuous span to weight by.
-- **Variant B** ("L0", all datasets): exact minimal count of feature blocks
-  (numeric or categorical, counted uniformly) that must change to flip the
-  prediction.
-
-Both report **per-sample** results (not just aggregate means) so
-distributions/histograms can be built later, and two timers per sample:
-`search_time_s` (total binary-search/k-scan time) and, via
-`robustness/audit.py`'s cross-model comparison, `audit_query_time_s` (a
-single query at a budget shared across every compared model -- an
-"auditability" comparison of raw per-query solver cost, independent of each
-model's own search convergence).
-
-### Soundness: `_sound` vs `_optimistic`/censoring
-
-A solver timeout during the search is treated optimistically ("a flip may
-still exist") to keep the binary search progressing, but that means the raw
-search result is not on its own a certified distance. Variant A therefore
-reports `upper_sound` (the minimum distance actually realized by a
-witnessed adversarial example -- the number `rob_inf_mean/std` are computed
-from) alongside `upper_optimistic` (the raw, secondary/labeled bisection
-result). Variant B reports `outcome`/`exact` per sample (`"flipped"` |
-`"exhausted"` | `"timed_out"`, `exact` = no per-query timeouts occurred
-anywhere in this point's search) and both `rob_l0_mean` (witnessed points
-only) and `rob_l0_mean_censored` (additionally imputes `d+1`, the block
-count, for every CONFIRMED-unbreakable point -- a lower bound on the true
-mean, labeled as such).
-
-### Reproduction
-
-```bash
-# Train models
-python scripts/train_trees.py --dataset adult --feature-encoding ordinal
-python scripts/train_lgn.py --dataset adult --k 256 --l 5 --numeric-encoding thermometer
-
-# Robustness (Variant B / L0 is the default; --variant A for adult/diabetes/wdbc)
-python scripts/run_robustness_trees.py --dataset adult --variant A
-python scripts/run_robustness_lgn.py --dataset adult --lgn-checkpoint saved_models/adult/lgn_l5_k256_seed0_thermo.pt --variant A
-
-python scripts/run_robustness_trees.py --dataset breast_cancer
-python scripts/run_robustness_lgn.py --dataset breast_cancer --lgn-checkpoint saved_models/breast_cancer/lgn_l5_k128_seed0_onehot.pt
-
-# Cross-model paired comparison (item 1.9): trees + LGN attacked on the
-# identical points, one combined output file.
-python scripts/run_robustness_paired.py --dataset adult --variant A \
-    --lgn-checkpoint saved_models/adult/lgn_l5_k256_seed0_thermo.pt
-```
-
-`run_robustness_trees.py` auto-loads an already-trained `*_models.joblib`
-(saved automatically by `train_trees.py`) instead of retraining DT/RF/XGB
-from scratch, if one exists for the given `--dataset`/`--seed`; `--models-path`
-points it at a specific file, `--force-retrain` bypasses auto-discovery.
-
-## Timing conventions
-
-All reported inference-latency numbers are **single-threaded**:
-`train_lgn.py` calls `torch.set_num_threads(1)` at import time (matching
-Petersen et al.'s own timing methodology); `lgn_benchmark.models.trees._infer`
-temporarily forces `RandomForestClassifier.n_jobs = 1` for the timing
-measurement specifically (its default is `n_jobs=-1`, all cores -- timing
-it in parallel would make its per-sample latency incomparable to
-DecisionTreeClassifier, which has no parallelism, and XGBoost, which is
-already constructed with `n_jobs=1`). This restriction only applies to the
-timing measurement itself, not to any other use of the fitted model (e.g.
-robustness verification's repeated `.predict` calls).
-
-## Citation
-
-Logic Gate Networks:
-
-> Felix Petersen, Christian Borgelt, Hilde Kuehne, Oliver Deussen.
-> "Deep Differentiable Logic Gate Networks." NeurIPS 2022. arXiv:2210.08277.
-
-The Variant A ordinal-distance design (fixed categoricals, thermometer
-Hamming distance == bucket-index distance) follows the same convention used
-for LGN robustness in:
-
-> Fabian Kresse et al. "Logic Gate Neural Networks are Good for
-> Verification." arXiv:2505.19932.
-
-Tree-ensemble verification via `dtai-veritas` (KU Leuven DTAI research
-group) -- see the package's own repository/documentation for its citation
-and full list of supported converters/backends.
+The datasets are OCEAN's; the LGN MILP and ClearLGN follow Kresse et al.,
+*Logic Gate Neural Networks are Good for Verification* (arXiv:2505.19932);
+Logic Gate Networks are Petersen et al. (NeurIPS 2022). Full references in the
+paper.

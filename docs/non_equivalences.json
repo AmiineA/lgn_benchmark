@@ -1,0 +1,324 @@
+{
+  "schema_version": 1,
+  "prose_ledger": "NON_EQUIVALENCES.md",
+  "entries": [
+    {
+      "id": "A-1",
+      "category": "avoidable",
+      "status": "homogenised",
+      "title": "Misclassification constraint form",
+      "affects": [
+        "lgn",
+        "omlt"
+      ],
+      "what_differs": "Generic multiclass indicator-plus-big-M form versus a single specialized row.",
+      "action": "lgn_benchmark branches on n_classes == 2 and emits one row (s_rival >= s_pred + delta) with no indicator binaries and no big-M; the generic form is reached only at C >= 3 (compas, excluded). The ReLU backends emit the same single row.",
+      "bias": "none; both families report identical misclassification constraint statistics",
+      "evidence": "lgn_benchmark/src/lgn_benchmark/robustness/milp_lgn.py:368-388"
+    },
+    {
+      "id": "A-2",
+      "category": "avoidable",
+      "status": "homogenised",
+      "title": "Distance metric",
+      "affects": [
+        "lgn",
+        "omlt"
+      ],
+      "what_differs": "Per-feature weights, categorical mismatch cost, aggregation.",
+      "action": "One implementation in common/distance.py: w_j = 1/(n_buckets_j - 1), categorical switch cost 0.5, L1 = sum, Linf = max. Verified against milp_lgn's own Gurobi objective builders numerically.",
+      "bias": "none",
+      "evidence": "tests/test_distance_agreement.py"
+    },
+    {
+      "id": "A-3",
+      "category": "avoidable",
+      "status": "homogenised",
+      "title": "Discretization and splits",
+      "affects": [
+        "lgn",
+        "omlt"
+      ],
+      "what_differs": "Bucket edges and train/test partition could drift between families.",
+      "action": "Read from lgn_benchmark, never re-derived. discretization_id hashes the fitted bin edges (not merely their count), effective bucket counts and full block layout; asserted per run, mismatch aborts.",
+      "bias": "none",
+      "evidence": "common/encoding.py::discretization_id"
+    },
+    {
+      "id": "A-4",
+      "category": "avoidable",
+      "status": "homogenised",
+      "title": "Attacked-point selection",
+      "affects": [
+        "lgn",
+        "omlt"
+      ],
+      "what_differs": "Which test rows are attacked.",
+      "action": "lgn_benchmark.robustness.sampling.select_sample_indices is imported and called, not reimplemented; only correctly-classified points are eligible.",
+      "bias": "none",
+      "evidence": "common/datasets.py"
+    },
+    {
+      "id": "A-5",
+      "category": "avoidable",
+      "status": "homogenised",
+      "title": "Solver parameters",
+      "affects": [
+        "lgn",
+        "omlt"
+      ],
+      "what_differs": "Thread count, seed, feasibility and integrality tolerances, time limit.",
+      "action": "Threads=1, fixed Seed, IntFeasTol = FeasibilityTol = 1e-9, configurable TimeLimit, all from config/solver.yaml, copied verbatim from milp_lgn.py.",
+      "bias": "none",
+      "evidence": "config/solver.yaml"
+    },
+    {
+      "id": "A-6",
+      "category": "avoidable",
+      "status": "homogenised",
+      "title": "Timing attribution, warm-up and repeat handling",
+      "affects": [
+        "omlt"
+      ],
+      "what_differs": "What counts as build versus solve; whether warm-up runs are averaged in.",
+      "action": "One convention (t_build = construction, t_solve = optimiser call); each tool's own split recorded alongside, never instead. Warm-up runs discarded. Repeats aggregated by median and MAD. THE REPEAT COUNT IS NOT UNIFORM, by declared exception: OMLT and MIPVerify run the full protocol (2 warm-ups, 3 repeats), while alpha-beta-CROWN and MACE run 0 warm-ups and 1 repeat, set in config/solver.yaml under timing.warmups and timing.repeats_override rather than in any adapter. Both are bisection backends whose single instance already costs many solver calls (recorded as n_solver_calls), and both are excluded from headline timing comparisons anyway (B-16, B-19).",
+      "bias": "see B-7 for the residual that cannot be homogenised. Additionally, a single repeat carries no dispersion information, so timing_mad is zero by construction for alpha-beta-CROWN and MACE and must not be read as evidence of stable timing.",
+      "evidence": "common/timing.py, config/solver.yaml (timing.repeats_override), tests/test_config.py"
+    },
+    {
+      "id": "A-7",
+      "category": "avoidable",
+      "status": "homogenised",
+      "title": "Training determinism",
+      "affects": [
+        "omlt"
+      ],
+      "what_differs": "lgn_benchmark's train DataLoader uses shuffle=True, so flattening it yields rows ordered by torch's global RNG; that order changed the fitted network at a fixed seed.",
+      "action": "torch seeded before the loader call, and flattened train rows restored to a canonical lexicographic order. Test split untouched (already shuffle=False, and its order is what sample_index refers to).",
+      "bias": "none now; unfixed it would have made every model_id and every export staleness check meaningless",
+      "observed": "diabetes/16 at seed 0 trained to test accuracy 0.7857 in one process and 0.7792 in the next",
+      "evidence": "models/train_relu.py::_train_arrays, tests/test_train_artifact.py::test_training_is_deterministic"
+    },
+    {
+      "id": "B-1",
+      "category": "intrinsic",
+      "status": "declared",
+      "title": "Tie semantics: integer popcount margin versus measure-zero logit ties",
+      "affects": [
+        "lgn",
+        "omlt"
+      ],
+      "avoidable": false,
+      "what_differs": "LGN uses a direction-dependent integer margin (1 when the rival has the higher class index, 0 when lower). ReLU logits are real-valued, so the strict direction needs a numerical epsilon and the non-strict one is exactly zero.",
+      "action": "Same lower-index-wins rule applied under both arithmetics; both margins recorded per result. The ReLU epsilon is relative to each model's recorded logit_scale, never absolute.",
+      "bias": "negligible in magnitude, asymmetric in principle: the ReLU side excludes a measure-zero band the LGN side excludes exactly",
+      "evidence": "common/flip.py, tests/test_flip_and_forward.py"
+    },
+    {
+      "id": "B-2",
+      "category": "intrinsic",
+      "status": "declared",
+      "title": "Branching structure: gate constraints versus per-neuron binaries",
+      "affects": [
+        "lgn",
+        "omlt"
+      ],
+      "avoidable": false,
+      "what_differs": "LGN gate variables are continuous and forced integral by the gate constraints, so the only true binaries are the input bits; ReLU needs one binary per unstable neuron.",
+      "action": "declared; '#binary variables' and B&B node count are not like-for-like columns across families",
+      "bias": "favours neither systematically, but invalidates any per-binary-variable normalisation across families"
+    },
+    {
+      "id": "B-7",
+      "category": "intrinsic",
+      "status": "declared",
+      "title": "Bound-tightening attribution",
+      "affects": [
+        "omlt",
+        "lgn"
+      ],
+      "avoidable": false,
+      "what_differs": "Gurobi tightens bounds inside presolve (counted as solve time); MIPVerify tightens as an explicit prior phase solving a MIP per nonlinear unit; alpha-beta-CROWN propagates bounds in a separate incomplete-verification pass.",
+      "action": "One wall-clock t_solve convention per backend, plus each tool's own breakdown recorded separately.",
+      "bias": "a single-number comparison understates OMLT's tightening cost relative to MIPVerify's, since Gurobi's is hidden inside presolve"
+    },
+    {
+      "id": "B-8",
+      "category": "intrinsic",
+      "status": "declared",
+      "title": "Model statistics measured at different stages",
+      "affects": [
+        "omlt",
+        "lgn"
+      ],
+      "avoidable": false,
+      "what_differs": "Gurobi statistics read pre-presolve (matching milp_lgn._model_size); MIPVerify's collect_stats reports after its tightening phase; alpha-beta-CROWN reports neuron counts, not MILP counts.",
+      "action": "Every result carries stats_stage; no table mixes stages within a column.",
+      "bias": "post-presolve counts are systematically smaller, so mixing stages would understate whichever backend reported post-presolve"
+    },
+    {
+      "id": "B-9",
+      "category": "intrinsic",
+      "status": "declared",
+      "title": "Seed semantics differ by dataset",
+      "affects": [
+        "lgn",
+        "omlt"
+      ],
+      "avoidable": false,
+      "what_differs": "adult's split is the fixed UCI partition and breast_cancer's loaders hardcode random_state=0, so the seed controls model initialisation alone there; for diabetes and wdbc it also moves the train/test split.",
+      "action": "SEED_AFFECTS_DISCRETIZATION recorded in common/encoding.py and honoured by discretization_id.",
+      "bias": "averaging a standard deviation across all four datasets would combine initialisation variance with split variance"
+    },
+    {
+      "id": "B-10",
+      "category": "intrinsic",
+      "status": "declared",
+      "title": "Number of output units",
+      "affects": [
+        "lgn",
+        "omlt"
+      ],
+      "avoidable": "no, given MACE",
+      "what_differs": "The LGN produces two class scores; the ReLU networks produce a single logit.",
+      "action": "Not decided by homogeneity: all conventions produce one misclassification row and zero indicator binaries. The single-logit convention was originally forced by MACE's model conversion (one output unit, thresholded at zero); MACE has since been excluded, but the convention is kept -- it is sklearn's native binary form and changing it would invalidate every trained artifact for no gain.",
+      "bias": "residual difference is one column of the final linear layer, contributing no binary variables and no additional constraints"
+    },
+    {
+      "id": "A-9",
+      "category": "avoidable",
+      "status": "homogenised",
+      "title": "Export precision",
+      "affects": [
+        "omlt"
+      ],
+      "what_differs": "sklearn trains in float64; a float32 ONNX export rounds every weight, so the exported network is not the canonical network.",
+      "action": "Exports are float64. OMLT accepts DOUBLE tensors and round-trips weights with exactly 0.0 error; measured end-to-end logit error is 8.5e-14. float32 remains available for a backend that requires it and is then a declared precision non-equivalence, not a default.",
+      "bias": "unfixed, a witness certified against the rounded network could sit on the wrong side of the boundary in the canonical one; the measured float32 error (3.5e-5) exceeds the tie-break epsilon (1.6e-6 to 1.2e-5 across this ladder)",
+      "evidence": "models/export.py::build_onnx, tests/test_export_contract.py::test_float32_export_would_break_the_tolerance"
+    },
+    {
+      "id": "A-10",
+      "category": "avoidable",
+      "status": "homogenised",
+      "title": "MILP solver identity",
+      "affects": [
+        "omlt",
+        "lgn"
+      ],
+      "what_differs": "The LGN reference numbers were produced by Gurobi; a different MILP solver would not be timing-comparable.",
+      "action": "OMLT uses Gurobi with identical settings from config/solver.yaml. A HiGHS path exists as a verification fallback only -- never the default, always carrying the solver_highs_fallback caveat -- because Gurobi's node-locked licence becomes invalid whenever WSL2 reassigns the VM's MAC address and the hostid stops matching.",
+      "bias": "none while Gurobi is used; a HiGHS timing must never appear beside the Gurobi-produced LGN reference, and correctness properties are solver-independent so the fallback is safe for testing only",
+      "evidence": "backends/omlt/entrypoint.py::_solve_with_highs"
+    },
+    {
+      "id": "B-11",
+      "category": "intrinsic",
+      "status": "declared",
+      "title": "OMLT's block introduces auxiliary input variables",
+      "affects": [
+        "omlt",
+        "lgn"
+      ],
+      "avoidable": "no, short of not using OMLT",
+      "what_differs": "OmltBlock declares three variables per input coordinate (inputs, scaled_inputs, input-layer z) linked by equality constraints, where milp_lgn declares one per input bit.",
+      "action": "Binary counts are unaffected (integrality propagates; verified to equal input bits + ReLU neurons). Pre-presolve counts are reported to match lgn_benchmark's convention, and post-presolve counts are recorded as separate fields where the aliases have been substituted out.",
+      "bias": "a pre-presolve model-size comparison overstates the ReLU model's size relative to the LGN's by OMLT's aliasing, not by anything about ReLU verification"
+    },
+    {
+      "id": "B-12",
+      "category": "intrinsic",
+      "status": "declared",
+      "title": "LGN reference norm coverage is not uniform",
+      "affects": [
+        "lgn",
+        "omlt"
+      ],
+      "avoidable": "no, without re-running the LGN campaign",
+      "what_differs": "Committed LGN runs cover L1 for adult/breast_cancer/diabetes and Linf for wdbc; neither norm is covered for all four.",
+      "action": "common/reference.py returns None for an uncovered (dataset, norm) pair rather than substituting the other norm; instance sets built without a reference are flagged aligned=False.",
+      "bias": "paired per-point comparison is available only for the covered pairs; the ReLU side still computes both norms everywhere"
+    },
+    {
+      "id": "B-13",
+      "category": "intrinsic",
+      "status": "declared",
+      "title": "Attacked-point sets overlap but do not coincide",
+      "affects": [
+        "lgn",
+        "omlt"
+      ],
+      "avoidable": false,
+      "what_differs": "Robustness is defined only over correctly-classified points, and the LGN and a ReLU network do not classify the same test rows correctly.",
+      "action": "Replay the LGN reference run's exact test_index list, restricted to points the ReLU model also classifies correctly, via lgn_benchmark's own select_sample_indices with the reference list as an explicit override. The remainder is recorded as skipped_incorrect.",
+      "observed": "diabetes/16 at seed 0: 91 of the LGN's 100 points survive the intersection, 9 skipped",
+      "bias": "a mean over the surviving points is conditioned on both models being correct there, a slightly different population from the LGN campaign's own mean over its 100 points"
+    },
+    {
+      "id": "A-11",
+      "category": "avoidable",
+      "status": "homogenised",
+      "title": "lgn_benchmark is a live dependency, and it changed mid-project",
+      "affects": [
+        "lgn",
+        "omlt"
+      ],
+      "what_differs": "adult's categorical widths moved from a fixed _NOMINAL_OPTION_LIST allocation to the train-fit tree vocabulary; workclass went 8 bits -> 7 and in_dim 112 -> 111. The LGN side was retrained accordingly.",
+      "action": "Two guards. (1) Our artifacts: discretization_id stopped matching and the in_dim assertion fired, so 30 tests failed loudly; the adult ladder was retrained and re-exported and the other three datasets were unaffected. (2) The committed LGN reference runs: the adult z3_vs_gurobi files predate the change, still parse, and still contain plausible distances. They are detected because the LGN MILP's binaries are exactly its input bits (B-2), so a run's recorded n_binary_vars IS the in_dim it was produced under -- adult records 112 against a current 111. common/reference.py refuses stale references, so adult L1 falls back to aligned=False rather than printing a meaningless LGN column.",
+      "bias": "RESOLVED: the three adult z3_vs_gurobi runs were regenerated against the retrained checkpoints and now record n_binary_vars=111, so adult per-point comparison is available again (aligned=True). The staleness guard remains and is not adult-specific: any future encoding change withholds the affected per-point column and says so. breast_cancer, wdbc and diabetes were never affected.",
+      "evidence": "common/reference.py::stale_reason, tests/test_ledger.py::test_reference_staleness_is_detected"
+    }
+  ],
+  "excluded_methods": [
+    {
+      "method": "alpha-beta-CROWN",
+      "repo": "https://github.com/Verified-Intelligence/alpha-beta-CROWN",
+      "status": "state of the art (multi-year VNN-COMP winner), EXCLUDED from this study",
+      "reasons": [
+        "Its VNNLIB parser accepts per-coordinate boxes only, so integrality, thermometer monotonicity (t[i+1] <= t[i]) and one-hot validity are ALL inexpressible; the domain it reasons over is a strict superset of the valid encoded set on three counts.",
+        "An L1 budget is a sum over blocks, not a box; the tightest box it implies is the Linf box at the same budget, so an 'L1 bound' from it would be the Linf bound relabelled.",
+        "It decides a property at a fixed epsilon and returns a LOWER BOUND, never r*; a 'falsified' verdict carries no information about the discrete problem since the counterexample may be non-integral.",
+        "It cannot be timed comparably at this model scale: ~4.5s of interpreter and torch import per probe against a sub-second solve."
+      ],
+      "retained_evidence": "excluded_results/ (its bounds were exactly tight against OMLT's optimum on all 8 shared instances -- a finding about the relaxation, not a robustness measurement)",
+      "superseded_ledger_entries": [
+        "B-14",
+        "B-15",
+        "B-16",
+        "B-17",
+        "B-6"
+      ]
+    },
+    {
+      "method": "MIPVerify.jl",
+      "repo": "https://github.com/vtjeng/MIPVerify.jl",
+      "status": "published reference, EXCLUDED; retained only as a one-off validation record",
+      "reasons": [
+        "It exposes no facility for declaring inputs integral, so its feasible set is a superset of the discrete valid set.",
+        "It minimises the plain unweighted L1/Linf norm over raw coordinates, not the bucket-span-weighted metric the LGN side uses."
+      ],
+      "retained_use": "a single matched-regime cross-check of the OMLT MILP encoding: MIPVerify and OMLT-in-matched-mode agreed on the optimum to 9.16e-16 on diabetes/4 at Linf, confirming the encoding independently of Pyomo/OMLT.",
+      "superseded_ledger_entries": [
+        "B-18",
+        "B-5"
+      ]
+    },
+    {
+      "method": "MACE",
+      "repo": "https://github.com/charmlab/mace",
+      "status": "published SMT counterfactual search (AISTATS 2020), integrated end to end and then EXCLUDED when the study was narrowed to a single ReLU method",
+      "reasons": [
+        "The study's ReLU side was reduced to exactly one method, the MILP that is homogeneous with the LGN MILP (OMLT+Gurobi); a second paradigm on the ReLU side was dropped from scope by decision, not by failure.",
+        "Even in scope it could not reach the reported rungs: one Z3 bisection iteration takes ~340s on a 2-hidden-unit network and does not finish in 480s at 16 units, against 0.038s for a proven-optimal MILP answer on the same instance.",
+        "Its native objective is not ours (ordinal divisor n_buckets vs n_buckets-1, categorical cost 1 vs 0.5) and required a disclosed two-constant patch in two files to homogenise -- workable, but a standing liability for a method that contributes no reported number."
+      ],
+      "retained_evidence": "external/patches/mace-objective-metric.patch, plus the verified end-to-end integration record: with the patch applied, MACE's witness distance recomputed under common/distance.py agreed exactly with OMLT's proven r* on shared toy instances.",
+      "superseded_ledger_entries": [
+        "A-8",
+        "B-19",
+        "B-3",
+        "B-4"
+      ]
+    }
+  ]
+}

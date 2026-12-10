@@ -1,0 +1,106 @@
+# THE single source of every shared parameter. No backend may define its own
+# default for anything appearing here -- that is the "no helpful defaults that
+# differ between backends" rule, made mechanical.
+#
+# Two corollaries, both of which were violated at least once and are now
+# checked by tests/test_config.py:
+#   * every key here must be READ by something. A key nobody consumes is
+#     decorative, and editing it silently changes nothing -- the exact drift
+#     this file exists to prevent.
+#   * no adapter may supply a fallback for a key that lives here. A
+#     backend-side default lets the yaml drift while runs use something else.
+#
+# Values under `gurobi:` are copied verbatim from lgn_benchmark's
+# robustness/milp_lgn.py::MilpSearch.search (Threads/Seed/IntFeasTol/
+# FeasibilityTol) so the LGN MILP and the ReLU MILP see identical solver
+# configuration.
+
+problem:
+  # config.CATEGORICAL_SWITCH_COST in lgn_benchmark.
+  categorical_mismatch_cost: 0.5
+  # Nominal quantile-bin count; ignored by adult/breast_cancer, which have
+  # fixed hand-written thresholds. config.DEFAULT_ENCODING_SIZE.
+  encoding_size: 10
+  norms: ["L1", "Linf"]
+  datasets: ["adult", "breast_cancer", "wdbc", "diabetes"]
+
+  # THE THREE ReLU rungs reported per dataset -- small / mid / large, mirroring
+  # the LGN side, which reports three checkpoints per dataset (1x / 2x / 6x of
+  # a base k). More rungs were trained and remain on disk; these are the ones
+  # that enter a table.
+  #
+  # Why 4 / 8 / 32 rather than 4 / 16 / 32. Rung 8 is where the ReLU side stops
+  # behaving monotonically in size: on adult it is simultaneously the MOST
+  # accurate rung (.8493 vs .8483 at 4), the fastest to verify (0.0118 s vs
+  # 0.0241 s at 4) and the highest p90 r* (1.200 vs 1.000). Dropping it in
+  # favour of 16 would remove the very phenomenon the campaign is meant to
+  # confirm. 4/8/32 also spans 8x, matching the LGN triples' span.
+  #
+  # 32x32 is deliberately absent: at ~62 s per attacked point on adult it costs
+  # more than the rest of the ladder combined, and it is both the least
+  # accurate and least robust model measured.
+  #
+  # Per dataset, so a dataset whose accuracy saturates elsewhere can move its
+  # rungs without touching the others.
+  reported_rungs:
+    adult:         ["4", "8", "32"]
+    breast_cancer: ["4", "8", "32"]
+    diabetes:      ["4", "8", "32"]
+    wdbc:          ["4", "8", "32"]
+
+tie_break:
+  # LGN: integer popcounts, so the strict direction is exactly +1 (see
+  # lgn_benchmark robustness/milp_lgn.py::_tie_delta). Recorded for the
+  # record; the LGN side is not re-run from here.
+  lgn_delta_strict: 1
+  lgn_delta_nonstrict: 0
+  # ReLU single-logit: class 1 iff logit > 0, and sklearn resolves an exact
+  # 0.5 probability (logit == 0) to class 0 -- verified, and identical in
+  # spirit to torch.argmax's lower-index-wins rule. So flipping 0 -> 1 is the
+  # STRICT direction and needs a numerical epsilon (Gurobi cannot express a
+  # strict inequality); flipping 1 -> 0 is the NON-STRICT direction and needs
+  # exactly zero.
+  #
+  # The epsilon is RELATIVE to each model's own logit scale, never absolute:
+  # an absolute epsilon means something different on a network whose logits
+  # span [-2, 2] than on one spanning [-40, 40]. The absolute value actually
+  # used is `relu_epsilon_rel * meta["logit_scale"]` (the median |logit| over
+  # the test split, recorded at training time), and it is written into every
+  # Instance and every Result. Ledger entry B-1.
+  relu_epsilon_rel: 1.0e-6
+  relu_delta_nonstrict: 0.0
+
+gurobi:
+  threads: 1
+  seed: 0
+  int_feas_tol: 1.0e-9
+  feasibility_tol: 1.0e-9
+  time_limit_s: 600
+  output_flag: 0
+
+timing:
+  # Discarded runs: the first call in a fresh process pays Gurobi licence
+  # init and every import. Never averaged in with measured runs.
+  warmups:
+    omlt: 2
+  repeats: 3
+  # Median and MAD are reported, never the mean.
+  aggregate: median
+  # Every backend already runs in a fresh subprocess unconditionally, so
+  # there is no `process_isolation` toggle here: a knob that cannot be turned
+  # off would be a claim this file does not honour. An in-process "warm" mode
+  # for the amortisation story would need real implementation work, and the
+  # key will be added when that exists rather than before.
+  pin_threads: true
+  env_pins:
+    OMP_NUM_THREADS: "1"
+    MKL_NUM_THREADS: "1"
+    OPENBLAS_NUM_THREADS: "1"
+    NUMEXPR_NUM_THREADS: "1"
+
+validation:
+  # Witness must reproduce the reported objective to this tolerance under
+  # common/distance.py, and export logits must match the numpy reference
+  # forward pass to this tolerance.
+  objective_tol: 1.0e-6
+  logit_tol: 1.0e-6
