@@ -9,16 +9,11 @@ Same instance set, same metric, same solver settings and the SAME output
 schema as `run_robustness_lgn.py`, because the whole point of the comparison
 is that only the model differs.
 
-WHY THIS TALKS TO `omlt/entrypoint.py` AS DATA. The rest of the inherited ReLU
-stack (`verify/relu/distance.py`, `schema.py`, `omlt/adapter.py`) imports a
-`common` package that lives in the older `lgn_against_nn` tree and is not part
-of this repository; it also carries per-dataset assumptions this project has
-otherwise removed. The entrypoint is the one piece deliberately written to
-import nothing from it -- the objective, the domain constraints and the
-misclassification row all arrive as DATA in a job file -- so it is used
-directly and the job is built here from the generic layout every family
-already shares. Adding a dataset therefore needs no verification code on this
-side either.
+THE SOLVER TAKES A JOB FILE. `verify/relu/omlt/entrypoint.py` knows nothing
+about datasets: the objective, the domain constraints and the
+misclassification row all arrive as DATA in a job file, built here from the
+generic layout every family shares, and each job runs in its own process
+(audit_common.run_omlt). Adding a dataset needs no verification code.
 
 THE OBJECTIVE IS AFFINE, and identical to the LGN MILP's. For a thermometer
 block at original level v0 with bits t[0..w-1], monotonicity (t is a
@@ -45,7 +40,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import subprocess
 import sys
 import tempfile
 import time
@@ -57,24 +51,27 @@ sys.path.insert(0, str(REPO / "src"))
 
 import numpy as np  # noqa: E402
 
-from lgnrob.config_lgn import CATEGORICAL_SWITCH_COST  # noqa: E402
+from audit_common import atomic_write, run_omlt, with_licence_retry  # noqa: E402
+from sizes import RUNGS, relu_models, relu_name  # noqa: E402
+from lgnrob.config import CATEGORICAL_SWITCH_COST  # noqa: E402
 from lgnrob.datasets.loaders import load_encoded  # noqa: E402
 from lgnrob.datasets.ocean import DATASETS, seed_tag  # noqa: E402
 from lgnrob.models.export import build_onnx  # noqa: E402
+from lgnrob.models.relu import load_relu_npz, relu_classes, relu_forward  # noqa: E402
 
-RUNGS = ("small", "mid", "large")
 # Opt-in rungs, run only when named with --rung: the scaling study's large
 # networks, kept out of the default sweep and the paper's main tables.
 EXTRA_RUNGS = ("xl",)
 SEL_ROOT = REPO / "results" / "selected_models"
-# LGNROB_ROBUSTNESS_DIR lets the Narval rerun write beside, not over, earlier results.
+# LGNROB_ROBUSTNESS_DIR lets a rerun write beside, not over, earlier results.
 OUT = REPO / os.environ.get("LGNROB_ROBUSTNESS_DIR", "results/robustness") / "relu"
-ENTRYPOINT = REPO / "src" / "lgnrob" / "verify" / "relu" / "omlt" / "entrypoint.py"
 
 # Relative to the model's own logit scale. Small enough to be a tie-break and
 # not a margin; large enough to survive float64 round-off in the export (a
 # float32 export moves logits by ~3.5e-5, which is why the export is double).
 RELU_EPSILON_REL = 1e-6
+
+FEASIBILITY_TOL = 1e-9         # the benchmark's; --feasibility-tol is for checks
 
 
 def cost_terms(specs, x0) -> list[dict]:
@@ -103,7 +100,7 @@ def domain_constraints(specs) -> list[dict]:
     return out
 
 
-def verify_witness(specs, x0, witness, coefs, inter, pred, reported, eps):
+def verify_witness(specs, x0, witness, coefs, inter, pred, reported):
     """The solver's answer must be a REAL adversarial example, not just a
     number. Three things are checked, and any failure raises:
 
@@ -116,8 +113,7 @@ def verify_witness(specs, x0, witness, coefs, inter, pred, reported, eps):
     (3) is the one that catches the subtle failure: an objective assembled
     from the wrong coefficients would still optimise to something, and only
     recomputing the distance from the witness independently of the objective
-    reveals it. The LGN side does this via ClearLgnRecord.witness_verified;
-    without it here the ReLU column would be the only unchecked one.
+    reveals it.
     """
     w = np.asarray(witness, dtype=np.float64)
     for sp in specs:
@@ -130,10 +126,7 @@ def verify_witness(specs, x0, witness, coefs, inter, pred, reported, eps):
             raise AssertionError(f"witness one-hot block {sp.name!r} sums to "
                                  f"{seg.sum()}, not 1")
 
-    a = w.copy()
-    for W, b in zip(coefs[:-1], inter[:-1]):
-        a = np.maximum(a @ W + b, 0.0)
-    logit = float((a @ coefs[-1] + inter[-1]).ravel()[0])
+    logit = float(relu_forward(coefs, inter, w[None])[0, 0])
     if int(logit > 0) == int(pred):
         raise AssertionError(f"witness does not flip: logit={logit:.6g}, "
                              f"still class {pred}")
@@ -147,23 +140,21 @@ def verify_witness(specs, x0, witness, coefs, inter, pred, reported, eps):
     return d, logit
 
 
-def _atomic_write(path: Path, payload: dict) -> None:
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload, indent=1))
-    tmp.replace(path)
-
-
-def run_model(dataset, rung, arch, specs, X, y, preds, logits, in_dim,
+def run_model(dataset, rung, arch, specs, X, y, preds, in_dim,
               indices, onnx_path, model_id, logit_scale, time_limit, seed, limit,
-              coefs=None, inter=None):
+              coefs=None, inter=None, feasibility_tol=FEASIBILITY_TOL):
     OUT.mkdir(parents=True, exist_ok=True)
     path = OUT / f"{dataset}__{rung}__omlt{seed_tag(seed)}.json"
     payload = json.loads(path.read_text()) if path.is_file() else {
         "dataset": dataset, "rung": rung, "method": "omlt",
-        "label": f"relu_{arch}", "arch": arch, "model_seed": seed,
+        "label": relu_name(arch), "arch": arch, "model_seed": seed,
         "objective": "l1", "time_limit_s": time_limit, "threads": 1,
-        "formulation": "relu_bigm", "points": [],
+        "formulation": "relu_bigm", "feasibility_tol": feasibility_tol,
+        "points": [],
     }
+    if payload.get("feasibility_tol", FEASIBILITY_TOL) != feasibility_tol:
+        raise SystemExit(f"{path} was run at another feasibility tolerance: "
+                         f"set LGNROB_ROBUSTNESS_DIR to a new folder")
     done = {p["test_index"] for p in payload["points"]}
     todo = [i for i in indices if i not in done]
     if limit:
@@ -192,35 +183,17 @@ def run_model(dataset, rung, arch, specs, X, y, preds, logits, in_dim,
             "flip_constraint": flip,
             "cost_terms": cost_terms(specs, X[i]),
             "norm": "L1",
-            # Byte-identical to what lgn_milp.py's MilpSearch sets on its own
-            # Gurobi model (OutputFlag 0, Threads 1, Seed, IntFeasTol 1e-9,
-            # FeasibilityTol 1e-9, TimeLimit). Two exact solvers answering the
+            # The settings clearlgn_solve gives the LGN MILP (OutputFlag 0,
+            # Threads 1, Seed, IntFeasTol 1e-9, FeasibilityTol at its 1e-9
+            # default, TimeLimit). Two exact solvers answering the
             # same question under different tolerances would not be one
             # protocol, so these are written out rather than defaulted.
             "solver": {"name": "gurobi", "output_flag": 0, "threads": 1,
                        "seed": seed, "int_feas_tol": 1e-9,
-                       "feasibility_tol": 1e-9, "time_limit_s": time_limit},
+                       "feasibility_tol": feasibility_tol,
+                       "time_limit_s": time_limit},
         }
-        with tempfile.TemporaryDirectory() as td:
-            jp, rp = Path(td) / "job.json", Path(td) / "res.json"
-            jp.write_text(json.dumps(job))
-            t0 = time.perf_counter()
-            proc = subprocess.run([sys.executable, str(ENTRYPOINT),
-                                   "--job", str(jp), "--out", str(rp)],
-                                  capture_output=True, text=True)
-            wall = time.perf_counter() - t0
-            # The entrypoint reports failures INSIDE the result file and
-            # exits 1 with empty stderr, so reading the file first is what
-            # turns "entrypoint failed" into an actual diagnosis.
-            res = json.loads(rp.read_text()) if rp.is_file() else None
-            if res is None:
-                raise RuntimeError(
-                    f"{dataset}/{rung}/idx={i}: entrypoint produced no result\n"
-                    f"{proc.stdout[-1500:]}\n{proc.stderr[-1500:]}")
-            if res.get("status") == "error":
-                raise RuntimeError(
-                    f"{dataset}/{rung}/idx={i}: {res.get('error')}\n"
-                    f"{(res.get('traceback') or '')[-1500:]}")
+        res, wall = with_licence_retry(run_omlt, job, f"{dataset}/{rung}/idx={i}")
 
         # Map the entrypoint's schema onto the one the LGN side writes, so a
         # single aggregator reads both. `pipeline_s` is adapt + build + solve:
@@ -253,14 +226,22 @@ def run_model(dataset, rung, arch, specs, X, y, preds, logits, in_dim,
         }
         wit = res.get("witness_encoded")
         if wit is not None and not rec["robust"]:
-            d_w, logit_w = verify_witness(specs, X[i], wit, coefs, inter, pred,
-                                          rec["distance"], eps)
-            rec["witness_verified"] = True
-            rec["witness_logit"] = logit_w
+            try:
+                _, logit_w = verify_witness(specs, X[i], wit, coefs, inter, pred,
+                                            rec["distance"])
+                rec["witness_verified"] = True
+                rec["witness_logit"] = logit_w
+            except AssertionError as exc:
+                # A looser tolerance can accept a point that flips only within
+                # the tolerance: recorded, since it is what the check looks for.
+                if feasibility_tol <= FEASIBILITY_TOL:
+                    raise
+                rec["witness_verified"] = False
+                rec["witness_error"] = str(exc)[:200]
         else:
             rec["witness_verified"] = None
         payload["points"].append(rec)
-        _atomic_write(path, payload)
+        atomic_write(path, payload)
         if n % 10 == 0 or n == len(todo):
             el = time.perf_counter() - t_start
             print(f"    omlt      {n}/{len(todo)} pts  {el:6.1f}s "
@@ -275,6 +256,9 @@ def main(argv=None) -> int:
     p.add_argument("--time-limit", type=float, default=60.0)
     p.add_argument("--limit", type=int, default=None)
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--feasibility-tol", type=float, default=FEASIBILITY_TOL,
+                   help="Gurobi's FeasibilityTol; another value than the "
+                        "default needs its own LGNROB_ROBUSTNESS_DIR")
     args = p.parse_args(argv)
 
     for v in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
@@ -283,10 +267,12 @@ def main(argv=None) -> int:
     sel = json.loads((REPO / "results" / "selected_relu.json").read_text())
     work = Path(tempfile.mkdtemp(prefix="relu_onnx_"))
 
+    missing = []          # any missing input makes the run exit 1
     for ds in (args.dataset or list(DATASETS)):
         ip = REPO / "results" / "instances" / f"{ds}{seed_tag(args.seed)}.json"
         if not ip.is_file():
             print(f"{ds}: no instance set")
+            missing.append(str(ip))
             continue
         idxs = json.loads(ip.read_text())["indices"]
         enc = load_encoded(ds, seed=args.seed)
@@ -296,23 +282,16 @@ def main(argv=None) -> int:
         for rung in (args.rung or [r for r in RUNGS if r in sel[ds]]):
             e = sel[ds][rung]
             arch = e["arch"]
-            d = SEL_ROOT / "relu" / rung / ds
-            npz, recp = d / f"relu_{arch}_seed{args.seed}_weights.npz", \
-                        d / f"relu_{arch}_seed{args.seed}.json"
+            d = SEL_ROOT / relu_models(e) / rung / ds
+            stem = relu_name(arch, args.seed)
+            npz, recp = d / f"{stem}_weights.npz", d / f"{stem}.json"
             if not (npz.is_file() and recp.is_file()):
                 print(f"  {rung}: missing artifact")
+                missing.append(str(npz))
                 continue
-            with np.load(npz) as z:
-                nL = sum(1 for k in z.files if k.startswith("W"))
-                coefs = [z[f"W{i}"] for i in range(nL)]
-                inter = [z[f"b{i}"] for i in range(nL)]
+            coefs, inter = load_relu_npz(npz)
             trec = json.loads(recp.read_text())
-
-            a = X
-            for W, b in zip(coefs[:-1], inter[:-1]):
-                a = np.maximum(a @ W + b, 0.0)
-            logits = (a @ coefs[-1] + inter[-1]).ravel()
-            preds = (logits > 0).astype(np.int64)
+            preds = relu_classes(relu_forward(coefs, inter, X))
 
             model_id = f"{ds}_{rung}_{arch}_seed{args.seed}"
             onnx_path = work / f"{model_id}.onnx"
@@ -327,11 +306,15 @@ def main(argv=None) -> int:
             _onnx.save(onnx_model, str(onnx_path))
 
             print(f"  {rung:<6} relu_{arch}  ({trec['n_parameters']} params)")
-            run_model(ds, rung, arch, specs, X, y, preds, logits, enc.in_dim,
+            run_model(ds, rung, arch, specs, X, y, preds, enc.in_dim,
                       idxs, onnx_path, model_id, trec["logit_scale"],
                       args.time_limit, args.seed, args.limit,
-                      coefs=coefs, inter=inter)
+                      coefs=coefs, inter=inter,
+                      feasibility_tol=args.feasibility_tol)
     print(f"\nwrote {OUT}/<dataset>__<rung>__omlt.json")
+    if missing:
+        print("\nMISSING INPUTS:\n  " + "\n  ".join(missing))
+        return 1
     return 0
 
 

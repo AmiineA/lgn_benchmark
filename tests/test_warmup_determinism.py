@@ -26,9 +26,9 @@ REPO = Path(__file__).resolve().parent.parent
 SCRIPTS = REPO / "scripts"
 ENV_SRC = str(REPO / "src")
 
-# students is the cheapest dataset in the study (316 train rows), so this stays
+# german_credit is the smallest dataset of the study (1000 rows), so this stays
 # a test rather than a job.
-DATASET, SEED = "students", 0
+DATASET, SEED = "german_credit", 0
 
 
 def _run(script: str, args: list[str], out: Path):

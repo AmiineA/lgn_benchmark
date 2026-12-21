@@ -36,7 +36,7 @@ if TYPE_CHECKING:
     from ._variables import FeatureVar
 
 
-# PATCH (lgn-robustness): see ocean/mip/_model.py.
+# PATCH (this project): see ocean/mip/_model.py.
 OHE_COST_DIVISOR = 4.0
 
 

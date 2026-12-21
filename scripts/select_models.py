@@ -33,6 +33,8 @@ import statistics
 from collections import defaultdict
 from pathlib import Path
 
+from sizes import lgn_name, relu_name
+
 
 def load_records(root: Path, family: str) -> list[dict]:
     out = []
@@ -46,8 +48,8 @@ def load_records(root: Path, family: str) -> list[dict]:
     return out
 
 
-def _agg(runs: list[dict]) -> dict:
-    accs = [r["test_accuracy"] for r in runs]
+def _agg(runs: list[dict], metric: str = "test_accuracy") -> dict:
+    accs = [r[metric] for r in runs]
     times = [r.get("train_time_s", 0.0) for r in runs]
     n = len(accs)
     sd = statistics.pstdev(accs) if n > 1 else 0.0
@@ -66,7 +68,7 @@ def _agg(runs: list[dict]) -> dict:
 # LGN: pick tau per (dataset, rung)
 # ---------------------------------------------------------------------------
 
-def select_lgn(records, verbose=True):
+def select_lgn(records, verbose=True, metric="test_accuracy"):
     by = defaultdict(lambda: defaultdict(list))
     for r in records:
         rung = r.get("rung")
@@ -81,7 +83,7 @@ def select_lgn(records, verbose=True):
             per_tau = defaultdict(list)
             for r in runs:
                 per_tau[r["tau"]].append(r)
-            stats = {tau: _agg(rs) for tau, rs in sorted(per_tau.items())}
+            stats = {tau: _agg(rs, metric) for tau, rs in sorted(per_tau.items())}
             best_tau = max(stats, key=lambda t: stats[t]["mean_accuracy"])
             best = stats[best_tau]
 
@@ -93,7 +95,7 @@ def select_lgn(records, verbose=True):
 
             chosen[ds][rung] = {
                 "k": k, "l": l, "tau": best_tau,
-                "label": f"lgn_l{l}_k{k}_tau{best_tau:g}",
+                "label": lgn_name(l, k, best_tau),
                 "within_1_sem_of_best": sorted(ties),
                 **best,
                 "per_tau": {str(t): s for t, s in stats.items()},
@@ -111,7 +113,8 @@ def select_lgn(records, verbose=True):
 # ---------------------------------------------------------------------------
 
 
-def select_relu(records, tolerance=None, verbose=True):
+def select_relu(records, tolerance=None, verbose=True, metric="test_accuracy",
+                one_se=False):
     """small / mid / large from a FIXED structural rule, mirroring the LGN
     side: the relationship between rungs never changes, only a base scale
     parameter does.
@@ -127,6 +130,9 @@ def select_relu(records, tolerance=None, verbose=True):
 
     k itself IS searched, over `relu_grid_config.K_GRID`, per dataset: the k
     whose triple attains the best max(acc_small, acc_mid, acc_large) wins.
+    With `one_se`, the smallest k whose best accuracy is within one standard
+    error (over seeds) of that maximum wins instead: the one-standard-error
+    rule of Breiman et al. (1984).
 
     This replaced an earlier rule that picked mid as the single best-scoring
     architecture out of the whole ladder and small/large as its parameter-
@@ -155,7 +161,7 @@ def select_relu(records, tolerance=None, verbose=True):
     for ds, per_arch in sorted(by.items()):
         stats = {}
         for arch, runs in per_arch.items():
-            st = _agg(runs)
+            st = _agg(runs, metric)
             st["arch"] = arch
             st["n_parameters"] = runs[0]["n_parameters"]
             stats[arch] = st
@@ -173,6 +179,14 @@ def select_relu(records, tolerance=None, verbose=True):
             continue
 
         best_k, triple, best_of_triple = max(candidates, key=lambda c: c[2])
+        rule = f"k={best_k} maximises max-of-triple accuracy"
+        if one_se:
+            sem = max(triple, key=lambda s: s["mean_accuracy"])["sem_accuracy"]
+            top_k = best_k
+            best_k, triple, _ = min(c for c in candidates
+                                    if c[2] >= best_of_triple - sem)
+            rule = (f"k={best_k} is the smallest within one standard error of "
+                    f"the max-of-triple accuracy, attained at k={top_k},")
         params = [t["n_parameters"] for t in triple]
         if not (params[0] < params[1] < params[2]):
             raise AssertionError(
@@ -185,12 +199,11 @@ def select_relu(records, tolerance=None, verbose=True):
         chosen[ds] = {
             "best_accuracy": overall_best_acc,
             "selection_rule": f"fixed structure (k, 2k, (2k,2k)); "
-                              f"k={best_k} maximises max-of-triple accuracy "
-                              f"over K_GRID={K_GRID}",
+                              f"{rule} over K_GRID={K_GRID} ({metric})",
             "k": best_k, "n_k_candidates": len(candidates),
         }
         for rung, st in zip(("small", "mid", "large"), triple):
-            chosen[ds][rung] = {"label": f"relu_{st['arch']}", **st}
+            chosen[ds][rung] = {"label": relu_name(st['arch']), **st}
             if verbose:
                 delta = st["mean_accuracy"] - overall_best_acc
                 note = ("  <- best in whole ladder" if abs(delta) < 1e-12
@@ -205,6 +218,80 @@ def select_relu(records, tolerance=None, verbose=True):
     return chosen
 
 
+def compare_lgn(records, reference: dict, n_seeds: int = 10) -> int:
+    """Does selecting tau on validation accuracy give the taus of `reference`
+    (the selection in use)? Prints one line per cell; returns the number of
+    cells whose tau changes. Refuses an incomplete grid."""
+    from sizes import ALPHA_GRID
+    records = [r for r in records if "val_accuracy" in r]
+    chosen = select_lgn(records, verbose=False, metric="val_accuracy")
+    missing = [f"{ds}/{rung}" for ds in {r["dataset"] for r in records}
+               for rung in ("small", "mid", "large")
+               if rung not in chosen[ds]
+               or len(chosen[ds][rung]["per_tau"]) != len(ALPHA_GRID)
+               or any(s["n_runs"] != n_seeds
+                      for s in chosen[ds][rung]["per_tau"].values())]
+    if missing or not records:
+        raise SystemExit(f"grid incomplete: {sorted(missing) or 'no runs'}")
+
+    changed = 0
+    print(f"{'dataset':<15}{'size':<7}{'tau now':>8}{'tau val':>8}"
+          f"{'val acc, now/val':>19}{'test acc, now/val':>19}")
+    for ds, rungs in chosen.items():
+        for rung, c in rungs.items():
+            old, new = float(reference[ds][rung]["tau"]), c["tau"]
+            test = {t: statistics.fmean(r["test_accuracy"] for r in records
+                                        if (r["dataset"], r["rung"], r["tau"])
+                                        == (ds, rung, t)) for t in (old, new)}
+            val = {t: c["per_tau"][str(t)]["mean_accuracy"] for t in (old, new)}
+            changed += old != new
+            print(f"{ds:<15}{rung:<7}{old:>8g}{new:>8g}"
+                  f"{100 * val[old]:>12.2f}/{100 * val[new]:.2f}"
+                  f"{100 * test[old]:>13.2f}/{100 * test[new]:.2f}"
+                  + ("" if old == new else "   CHANGED"))
+    print(f"\n{changed} of {sum(map(len, chosen.values()))} cells change tau")
+    return changed
+
+
+def compare_relu(records, reference: dict, n_seeds: int = 10,
+                 one_se: bool = False) -> int:
+    """Base widths selected on val_accuracy against those of `reference`.
+    Prints every candidate width, so near-ties are visible; returns the number
+    of datasets whose width changes. Refuses an incomplete grid."""
+    from relu_grid_config import K_GRID, triple_for
+    runs = defaultdict(list)
+    for r in records:
+        if "val_accuracy" in r:
+            runs[r["dataset"], r["arch"]].append(r)
+    datasets = sorted({ds for ds, _ in runs})
+    missing = sorted({f"{ds}/{a}" for ds in datasets for k in K_GRID
+                      for a in triple_for(k).values()
+                      if len(runs.get((ds, a), ())) != n_seeds})
+    if missing or not datasets:
+        raise SystemExit(f"grid incomplete: {missing or 'no runs'}")
+
+    chosen = select_relu([r for rs in runs.values() for r in rs],
+                         verbose=False, metric="val_accuracy", one_se=one_se)
+    mean = lambda ds, a, m: 100 * statistics.fmean(r[m] for r in runs[ds, a])  # noqa: E731
+    changed = 0
+    print("accuracy as validation/test, mean over seeds; chosen: "
+          + ("the smallest width whose row reaches the best validation accuracy "
+             "minus one standard error" if one_se else
+             "the width with the best validation accuracy in its row"))
+    for ds in datasets:
+        old, new = reference[ds]["k"], chosen[ds]["k"]
+        changed += old != new
+        print(f"\n{ds}: width now {old}, on validation {new}"
+              + ("" if old == new else "   CHANGED"))
+        for k in K_GRID:
+            print(f"  {k:>3}  " + "   ".join(
+                f"{a:>7} {mean(ds, a, 'val_accuracy'):.2f}/"
+                f"{mean(ds, a, 'test_accuracy'):.2f}"
+                for a in triple_for(k).values()) + ("  <-" if k == new else ""))
+    print(f"\n{changed} of {len(datasets)} datasets change width")
+    return changed
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -214,7 +301,16 @@ def main(argv=None) -> int:
                    help="unused; kept so older invocations do not break. ReLU "
                         "rungs are chosen by parameter count, not accuracy.")
     p.add_argument("--out", default=None)
+    p.add_argument("--metric", choices=("test_accuracy", "val_accuracy"),
+                   default="test_accuracy", help="accuracy the selection maximises")
+    p.add_argument("--compare", default=None, metavar="SELECTED_JSON",
+                   help="select on val_accuracy and compare with "
+                        "this selection; writes nothing")
+    p.add_argument("--one-se", action="store_true",
+                   help="relu: smallest width within one standard error of the best")
     args = p.parse_args(argv)
+    if args.one_se and args.family != "relu":
+        p.error("--one-se applies to --family relu only")
 
     root = Path(args.results or f"results/{args.family}")
     if not root.is_dir():
@@ -226,8 +322,16 @@ def main(argv=None) -> int:
         return 1
 
     print(f"{args.family}: {len(records)} runs\n")
-    chosen = (select_lgn(records) if args.family == "lgn"
-              else select_relu(records, args.tolerance))
+    if args.compare:
+        reference = json.loads(Path(args.compare).read_text())
+        if args.family == "lgn":
+            compare_lgn(records, reference)
+        else:
+            compare_relu(records, reference, one_se=args.one_se)
+        return 0
+    chosen = (select_lgn(records, metric=args.metric) if args.family == "lgn"
+              else select_relu(records, args.tolerance, metric=args.metric,
+                               one_se=args.one_se))
 
     out = Path(args.out or f"results/selected_{args.family}.json")
     out.parent.mkdir(parents=True, exist_ok=True)

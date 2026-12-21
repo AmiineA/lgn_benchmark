@@ -20,7 +20,7 @@ from ._managers import FeatureManager, GarbageManager, TreeManager
 from ._variables import FeatureVar
 
 
-# PATCH (lgn-robustness): see ocean/mip/_model.py. _obj_scale is 1e8, so a
+# PATCH (this project): see ocean/mip/_model.py. _obj_scale is 1e8, so a
 # divisor of 4 lands exactly on 2.5e7 -- the fixed-point grid has ample room
 # and nothing is rounded.
 OHE_COST_DIVISOR_INT = 4
@@ -423,7 +423,7 @@ class Model(BaseModel, FeatureManager, TreeManager, GarbageManager):
                     self.add_garbage(
                         self.AddAbsEquality(obj_expr, int(x) - v.xget())
                     )
-                    # PATCH (lgn-robustness): per-feature weight. Upstream
+                    # PATCH (this project): per-feature weight. Upstream
                     # charges one _obj_scale per LEVEL, i.e. an unweighted
                     # bucket distance. This project's metric is
                     # w_f * |v - v0| with w_f = 1/(n_buckets-1), so that a

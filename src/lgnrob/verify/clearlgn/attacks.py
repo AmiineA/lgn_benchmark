@@ -1,6 +1,6 @@
 """
-PART 4 -- heuristic initializers. Any valid adversarial point gives an upper
-bound on r*, and hence the first budget beta the loop of Algorithm 1 runs
+Heuristic initializers. Any valid adversarial point gives an upper
+bound on r*, and hence the first budget beta the ClearLGN loop runs
 with. They are behind one interface so they can be swapped and benchmarked
 against each other on the same instances.
 
@@ -460,8 +460,8 @@ class ChainInitializer(Initializer):
     `radius_enumeration` can ever set `exact`, so without this flag a run that
     the shallow enumeration does not settle pays for every remaining component
     -- the greedy walk and 2000 random samples -- even once a counterexample
-    is in hand. Soundness is unaffected either way: Theorem 3 holds for an
-    arbitrary budget, so a looser beta can only weaken the reduction, never
+    is in hand. Soundness is unaffected either way: the reduction is sound for
+    an arbitrary budget, so a looser beta can only weaken the reduction, never
     the answer. What it trades is attack time against freezing: the later
     components exist to tighten beta, and a beta that freezes nothing was not
     worth the samples that found it."""

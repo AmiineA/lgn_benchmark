@@ -5,17 +5,16 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "lgnrob"
 version = "0.1.0"
-description = "Logic Gate Networks are verification-friendly: SAT, MILP and ClearLGN robustness verification, benchmarked against ReLU networks and tree ensembles on discretized tabular data."
+description = "Logic Gate Networks are verification-friendly: MILP, ClearLGN, MaxSAT and CP-SAT robustness verification, benchmarked against ReLU networks and tree ensembles on discretized tabular data."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 dependencies = [
     # Pinned: these versions reproduce the reported accuracy, timing and
-    # robustness numbers. z3's assumption semantics and xgboost's base_score
-    # JSON format are both version-sensitive.
+    # robustness numbers. xgboost's base_score JSON format is
+    # version-sensitive.
     "torch==2.6.0",
     "difflogic==0.1.0",
-    "z3-solver==4.16.0.0",
     "xgboost==3.2.0",
     "scikit-learn==1.5.2",
     "numpy>=1.24",
@@ -29,6 +28,8 @@ dependencies = [
 [project.optional-dependencies]
 # The MILP paths (LGN MILP, ClearLGN, and the ReLU baseline) need Gurobi.
 milp = ["gurobipy>=11"]
+# The MaxSAT and CP-SAT audits.
+sat = ["python-sat==1.9.dev27", "ortools==9.14.6206"]
 # The ReLU baseline additionally needs OMLT (omlt, pyomo, onnx); it is run
 # through src/lgnrob/verify/relu/omlt/entrypoint.py in a subprocess.
 figures = ["matplotlib>=3.7"]
@@ -38,7 +39,7 @@ dev = ["pytest>=7.0"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-lgnrob = ["datasets/raw/*.csv", "solver.yaml"]
+lgnrob = ["datasets/raw/*.csv"]
 
 [tool.pytest.ini_options]
 markers = ["slow: retraining / long-running verification tests"]

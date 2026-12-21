@@ -8,21 +8,9 @@ Status: decided, not yet implemented. This file is the specification.
 
 ---
 
-## 1. Why OCEAN, and not the Veritas + Z3 path we inherited
+## 1. Why OCEAN
 
-`lgn_benchmark` verifies trees with dtai-veritas's Z3-backed SMT search. It
-works, and it is the reason the tree side exists at all, but it carries two
-limits its own comments record:
-
-* **A 50,000-node ceiling.** Encoding a tree ensemble into Z3 costs time
-  independent of the solve. Adult's default random forest has ~920k nodes and
-  takes ~94 s to encode a *single* query, so anything that size is skipped
-  rather than answered.
-* **No MILP.** `KantchelianAttack` / `MilpRobustnessSearch` were unavailable
-  for want of a licensed `gurobipy`, so the strongest exact method was off the
-  table.
-
-[OCEAN](https://github.com/vidalt/OCEAN) (Parmentier & Vidal, ICML 2021) is the
+[OCEAN](https://github.com/vidalt/OCEAN) (Parmentier & Vidal, 2021) is the
 state of the art for exact counterfactual search in tree ensembles, and now
 ships **three** exact backends — MIP, CP, and weighted MaxSAT — over one parsed
 ensemble. The 2026 paradigm study (arXiv:2605.06561) benchmarks them: **CP is
@@ -67,7 +55,7 @@ bit-flip distance. No translation layer, no approximation.
 ## 3. The data already suits it
 
 The OCEAN CSVs are self-describing (`N` numeric / `D` discrete / `C`
-categorical / `B` binary — see `src/lgnrob/datasets/ocean.py`), and our six
+categorical / `B` binary — see `src/lgnrob/datasets/ocean.py`), and our five
 datasets are overwhelmingly discrete already:
 
 | dataset | B | C | D | N (continuous) |
@@ -77,9 +65,8 @@ datasets are overwhelmingly discrete already:
 | credit_card | 4 | – | 11 | **0** |
 | german_credit | 1 | 3 | 5 | 1 |
 | phishing | 23 | – | 8 | **0** |
-| students | 14 | 4 | 13 | **0** |
 
-Four of six have no continuous feature at all, and only three continuous
+Three of five have no continuous feature at all, and only three continuous
 features exist in the entire study (adult's `CapitalGain`/`CapitalLoss`,
 german_credit's `CreditAmount`). Those three are binned like everything else
 and then declared `DISCRETE`, so nothing is treated as continuous anywhere.
@@ -94,9 +81,8 @@ One `FeatureSpec` block in our layout becomes one OCEAN feature:
 | one-hot (categorical) | `ONE_HOT_ENCODED` | `codes` |
 | binary | `BINARY` | — |
 
-Trees consume **one integer per block** (`load_for_trees(...,
-feature_encoding="ordinal")`) rather than the raw bits, with categoricals
-one-hot. This is not a departure from the shared input space: a split on
+Trees consume **one integer per block** (`lgnrob.models.tree_features.tree_matrix`)
+rather than the raw bits, with categoricals one-hot. This is not a departure from the shared input space: a split on
 thermometer bit *i* is the test `level > i`, and a threshold split on the level
 is the same test, so the two representations induce the **same family of
 axis-aligned splits** on thermometer blocks. Categoricals stay one-hot because
@@ -157,7 +143,7 @@ LGN MILP already minimises, so this costs nothing.
 **Categorical cost: keep ours at 0.5, patch OCEAN to match.** OCEAN halves
 one-hot blocks already (`ocean/mip/_model.py::L1`: *"If so, the returned term
 is halved"*), so out of the box a categorical switch costs `2 bits / 2 = 1.0`,
-while `config_lgn.CATEGORICAL_SWITCH_COST` is **0.5** (applied as
+while `lgnrob.config.CATEGORICAL_SWITCH_COST` is **0.5** (applied as
 `cat_switch_cost * (1 - bits[c0])` in `lgn_milp.py`). Left alone, tree
 distances would be exactly twice the LGN's on every categorical change.
 
@@ -194,6 +180,5 @@ non-equivalence ledger.
    This is the gate: until it holds exactly, nothing downstream is meaningful.
 5. Size selection for the three tree models, mirroring the LGN/ReLU rungs.
 6. Benchmark columns (accuracy, train time, inference time, footprint) through
-   `scripts/benchmark_models.py`; inference timing already has a treelite path
-   in `lgn_benchmark/models/trees.py` worth reusing.
+   `scripts/benchmark_models.py`.
 7. Robustness sweep across all three families.

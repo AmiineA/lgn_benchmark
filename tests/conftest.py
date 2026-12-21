@@ -6,6 +6,10 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+# The project's own difflogic, ahead of any installed one: the C benchmark exists
+# only there (external/difflogic/README.md).
+sys.path.insert(0, str(REPO_ROOT / "external" / "difflogic"))
+
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "slow: exercises every dataset / trains models")

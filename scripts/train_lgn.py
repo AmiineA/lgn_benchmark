@@ -35,6 +35,7 @@ import torch
 
 from lgnrob.datasets.loaders import load_for_lgn
 from lgnrob.models.lgn import build_lgn, save_lgn_checkpoint
+from sizes import lgn_name
 
 
 def evaluate(model, loader, device) -> float:
@@ -63,6 +64,9 @@ def main(argv=None) -> int:
     p.add_argument("--learning-rate", "-lr", type=float, default=0.01)
     p.add_argument("--grad-factor", type=float, default=1.0)
     p.add_argument("--eval-freq", type=int, default=500)
+    p.add_argument("--val-fraction", type=float, default=0.0,
+                   help="hold out this share of the training split and record "
+                        "val_accuracy, for selecting tau without the test set")
     p.add_argument("--out", default="results/lgn")
     p.add_argument("--no-checkpoint", action="store_true")
     p.add_argument("--no-warmup", action="store_true",
@@ -107,7 +111,8 @@ def main(argv=None) -> int:
     np.random.seed(args.seed)
 
     loaders, _, _, C, in_dim = load_for_lgn(
-        args.dataset, seed=args.seed, batch_size=args.batch_size)
+        args.dataset, seed=args.seed, batch_size=args.batch_size,
+        val_fraction=args.val_fraction)
 
     # difflogic wires each gate to two inputs, so a layer narrower than half
     # the input width cannot even read every input bit once. Caught here with
@@ -149,7 +154,7 @@ def main(argv=None) -> int:
 
     out_dir = Path(args.out) / args.dataset
     out_dir.mkdir(parents=True, exist_ok=True)
-    stem = f"lgn_l{args.l}_k{args.k}_tau{args.tau:g}_seed{args.seed}"
+    stem = lgn_name(args.l, args.k, args.tau, args.seed)
 
     n_params = args.k * args.l          # one 16-way gate choice per gate
     record = {
@@ -162,6 +167,9 @@ def main(argv=None) -> int:
         "train_accuracy": train_acc, "test_accuracy": test_acc,
         "train_time_s": train_time_s, "device": device,
     }
+    if loaders.val is not None:
+        record["val_fraction"] = args.val_fraction
+        record["val_accuracy"] = evaluate(model, loaders.val, device)
 
     if not args.no_checkpoint:
         ckpt = out_dir / f"{stem}.pt"

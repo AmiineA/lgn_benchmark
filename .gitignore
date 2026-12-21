@@ -14,10 +14,7 @@ report/
 slurm/
 archive/
 .venvs/
-.claude/
 *.log
-sync_to_narval.sh
-sync_from_narval.sh
 *.pre-newds
 scripts/run_all_seeds.sh
 scripts/cc-native

@@ -16,7 +16,7 @@ importing `subprocess` died before reaching a single line of our code.
 
 It passed every local test because CPython on this workstation compiles
 `select` in as a BUILTIN (`sys.builtin_module_names`), and builtins cannot be
-shadowed by a file. Alliance's python/3.10.13 ships it as an extension `.so`
+shadowed by a file. The cluster's Python ships it as an extension `.so`
 found via sys.path, where a same-named file does win. So the bug was invisible
 locally and fatal on the cluster -- exactly the kind that needs a test rather
 than vigilance.
@@ -68,11 +68,11 @@ def test_the_selector_that_actually_broke_is_gone():
 
 # ---------------------------------------------------------------------------
 # The two architectural constraints k_for() must respect. Both were violated
-# in the original rule and each broke a real dataset on Narval:
+# in the original rule and each broke a real dataset on the cluster:
 #   - compas/large (k=72) crashed difflogic's get_unique_connections with
 #     AssertionError: (66, 66, 72) -- 'unique' connections cap gates at
 #     C(in_dim, 2) pairs, and 72 > C(12, 2) = 66.
-#   - students/small (k=79) crashed GroupSum's forward with
+#   - a 79-input dataset (small: k=79) crashed GroupSum's forward with
 #     AssertionError: (torch.Size([128, 79]), 2) -- GroupSum needs the final
 #     layer's width divisible by the class count (C=2 here), and 79 is odd.
 # Neither surfaces until a batch actually runs a forward pass, so a rule that
@@ -87,7 +87,7 @@ from sizes import k_for  # noqa: E402
 
 _REAL_DATASETS = {
     "adult": 58, "credit_card": 62, "compas": 12,
-    "german_credit": 48, "phishing": 44, "students": 79,
+    "german_credit": 48, "phishing": 44,
 }
 
 
@@ -116,7 +116,7 @@ def test_compas_large_is_capped_not_silently_wrong():
     assert k_for(12)["large"] == 66
 
 
-def test_students_small_is_rounded_up_not_down():
+def test_odd_small_is_rounded_up_not_down():
     """79 -> 80, not 78: rounding DOWN would shrink a rung below what the
     small=in_dim rule asked for; rounding UP is the only direction that keeps
     'small' at least as wide as in_dim."""

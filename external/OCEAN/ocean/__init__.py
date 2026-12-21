@@ -2,8 +2,8 @@
 
 from . import abc, cp, datasets, feature, mip, tree
 
-# lgn-robustness patch: the MaxSAT backend needs python-sat, which has no
-# wheel usable on Alliance clusters (they reject PyPI manylinux wheels). Our
+# PATCH (this project): the MaxSAT backend needs python-sat, which has no
+# wheel usable on our cluster (it rejects PyPI manylinux wheels). Our
 # runs only use the MIP explainer, so MaxSAT is optional when pysat is absent.
 try:
     from . import maxsat

@@ -1,28 +1,21 @@
 """
-OMLT + Gurobi backend entrypoint. Runs INSIDE the OMLT venv (`.venvs/omlt`),
-invoked as a subprocess with a job JSON in and a result JSON out.
+OMLT + Gurobi entrypoint for one ReLU robustness query, run as a subprocess
+with a job JSON in and a result JSON out:
 
-    python backends/omlt/entrypoint.py --job job.json --out result.json
+    python src/lgnrob/verify/relu/omlt/entrypoint.py --job job.json --out result.json
 
-It deliberately imports NOTHING from `common/`. It cannot: the OMLT venv has
-no torch, so `common.encoding` (which imports lgn_benchmark) is unavailable
-there. That constraint is a feature -- everything problem-specific arrives as
-DATA in the job file:
+It imports nothing from lgnrob, so it also runs in an environment without
+torch. Everything problem-specific arrives as data in the job file, written
+by the runners (scripts/run_robustness_relu.py and others):
 
-  * the objective as per-block affine coefficients (common/distance.py's
-    `block_cost_terms`), so this file cannot express a different metric;
-  * the domain constraints as index lists (common/encoding.py's
-    `domain_constraints`);
-  * the misclassification row as a sense and a right-hand side
-    (common/flip.py's `relu_flip_constraint`).
+  * the objective, as per-block affine coefficients, so this file cannot
+    express a different metric;
+  * the domain constraints, as index lists;
+  * the misclassification row, as a sense and a right-hand side;
+  * the solver settings, never defaulted here.
 
-What this file DOES own is the OMLT/Pyomo/Gurobi plumbing, which is the only
-thing it should own. No ReLU encoding is written here: `build_formulation`
-does that, which is the entire reason OMLT was chosen.
-
-Solver settings come from the job file, which the runner fills from
-config/solver.yaml -- they are never defaulted here, so this backend cannot
-drift from the LGN MILP's configuration.
+What this file owns is the OMLT/Pyomo/Gurobi plumbing; the ReLU encoding
+itself is OMLT's `build_formulation`.
 """
 
 from __future__ import annotations
@@ -56,7 +49,7 @@ def _formulation(name: str, net):
 
 
 def _model_size(gm) -> dict:
-    """Pre-presolve counts, matching robustness/milp_lgn.py::_model_size."""
+    """Pre-presolve counts, as lgnrob.verify.milp.lgn_milp.model_size counts them."""
     gm.update()
     return {
         "n_binary_vars": int(gm.NumBinVars),
@@ -91,7 +84,7 @@ def _presolved_size(gm) -> dict:
 
     Reported ALONGSIDE the pre-presolve ones because OMLT's block introduces
     three variables per input bit (`inputs`, `scaled_inputs`, and the input
-    layer's `z`) linked by equality constraints, where milp_lgn declares one.
+    layer's `z`) linked by equality constraints, where lgn_milp declares one.
     Pre-presolve counts are therefore not comparable between the two families
     without this caveat; post-presolve they largely are, since Gurobi
     substitutes the aliases out. Ledger B-11.
@@ -118,8 +111,21 @@ def solve(job: dict) -> dict:
 
     import onnx
 
+    # Start the Gurobi environment before any timer: this process is started
+    # once per point, and on a cluster that includes a licence checkout over
+    # the network. The LGN side does the same once per run (warm_gurobi), so
+    # counting it in t_build here would charge it to the ReLU side only.
+    t_env = None
+    if job["solver"].get("name", "gurobi") != "highs":
+        import gurobipy as gp
+        t = time.perf_counter()
+        gp.Model().dispose()
+        t_env = time.perf_counter() - t
+
     t0 = time.perf_counter()
     timings = {"t_adapt": 0.0, "t_build": 0.0, "t_solve": 0.0, "t_postprocess": 0.0}
+    if t_env is not None:
+        timings["t_env_excluded"] = t_env
 
     instance = job["instance"]
     solver_cfg = job["solver"]
@@ -161,7 +167,7 @@ def solve(job: dict) -> dict:
     # Discrete input space. Setting the domain on OMLT's own input variables
     # (rather than declaring a parallel binary vector and linking it) adds no
     # variables and no constraints, so the reported encoding statistics stay
-    # as close to milp_lgn's as this backend can make them.
+    # as close to lgn_milp's as this backend can make them.
     #
     # `relax_inputs` drops integrality only (the domain constraints and the
     # objective are untouched), which is the mandated monotonicity check: the
@@ -188,7 +194,7 @@ def solve(job: dict) -> dict:
             raise ValueError(f"unknown domain constraint kind {con['kind']!r}")
 
     # Misclassification: ONE row on the scalar logit, no indicator binaries
-    # and no big-M -- mirroring milp_lgn's specialized C=2 branch. The sense
+    # and no big-M -- mirroring lgn_milp's specialized C=2 branch. The sense
     # and rhs encode the direction-dependent tie-break.
     flip = job["flip_constraint"]
     if flip.get("kind") == "target":
@@ -241,7 +247,7 @@ def solve(job: dict) -> dict:
     timings["t_build"] = time.perf_counter() - t
 
     # Root LP relaxation, solved as a SEPARATE model purely for
-    # instrumentation -- exactly as milp_lgn._root_relaxation does, and
+    # instrumentation -- exactly as lgn_milp.root_relaxation does, and
     # likewise NOT counted in solve time.
     root_bound = None
     root_iters = None
@@ -262,7 +268,7 @@ def solve(job: dict) -> dict:
 
     # --- solve ------------------------------------------------------------
     # `gm` is the RAW gurobipy model (opt._solver_model, gurobi_persistent),
-    # so this perf_counter wraps exactly the same call milp_lgn.py wraps
+    # so this perf_counter wraps exactly the same call lgn_milp.py wraps
     # (`gm.optimize()`), with no Pyomo write/parse in between. That is what
     # makes the two sides' solve times comparable in the first place.
     t = time.perf_counter()
@@ -343,15 +349,10 @@ def solve(job: dict) -> dict:
 
 
 def _solve_with_highs(m, x, in_dim, job, timings, t0, t_build_start) -> dict:
-    """HiGHS path -- a VERIFICATION FALLBACK, not a reported backend.
-
-    It exists because Gurobi's node-locked licence dies whenever WSL2
-    reassigns the VM's MAC address, and the encoding still has to be
-    checkable when that happens. lgn_benchmark itself carries a HiGHS MILP
-    backend (robustness/milp_highs.py) and committed z3-vs-HiGHS runs, so this
-    is a solver the project already treats as legitimate -- but the LGN
-    reference numbers this harness compares against were produced by GUROBI,
-    and mixing solvers in a timing table would be meaningless.
+    """HiGHS path -- a VERIFICATION FALLBACK, not a reported backend: it
+    checks the encoding where no Gurobi licence is available. Every reported
+    number is a Gurobi solve, and mixing solvers in a timing table would be
+    meaningless.
 
     So: never the default (`solver.name` must be set to "highs" explicitly),
     always carries the `solver_highs_fallback` caveat, and reports no

@@ -26,9 +26,10 @@ WHAT IT MEASURES, and why each is measured the way it is:
 
                   TIMED ON A TILED TEST SET, same protocol as
                   benchmark_models.py's BENCH_MIN_SAMPLES: german_credit (200
-                  test rows) and students (79) are small enough that a single
-                  predict() call measures per-call overhead, not throughput --
-                  first observed here as students/decision_tree reading
+                  test rows) is small enough that a single predict() call
+                  measures per-call overhead, not throughput -- first
+                  observed on Students (79 test rows, a dataset since
+                  dropped), whose decision_tree read
                   ~1100 ns/sample on a 41-NODE tree while adult/decision_tree
                   reads ~72 ns/sample on a 99-node tree, i.e. the SMALLER tree
                   timing SLOWER, which is only possible if the number being
@@ -38,10 +39,11 @@ WHAT IT MEASURES, and why each is measured the way it is:
                   untiled split.
   n_nodes         total decision + leaf nodes, the tree analogue of gates and
                   parameters.
-  footprint       bytes of the arrays inference actually needs, matching the
-                  definition used for the other families: for a tree that is
-                  the per-node feature index, threshold, children and leaf
-                  value -- not the pickle, which carries the training state.
+  footprint       lgnrob.footprint's size, the same definition and the same
+                  measurement (scripts/memory_footprint.py) as for the LGN and
+                  ReLU models in benchmark_models.py, checked on the whole
+                  test split. --footprint-only recomputes it for models
+                  already trained, keeping every other field.
 
 The models are saved because the robustness stage must attack the SAME fitted
 models these numbers describe, not a refit of them.
@@ -62,11 +64,13 @@ sys.path.insert(0, str(REPO / "src"))
 
 import numpy as np  # noqa: E402
 
-from tree_config import MAX_DEPTH, MODELS, N_ESTIMATORS, N_SEEDS, dt_max_leaves, model_specs  # noqa: E402
+from tree_config import MAX_DEPTH, N_ESTIMATORS, N_SEEDS, dt_max_leaves, model_specs  # noqa: E402
 
 from lgnrob.datasets.loaders import load_encoded  # noqa: E402
 from lgnrob.datasets.ocean import DATASETS  # noqa: E402
+from lgnrob.models.cbench import MIN_RUN_S, RUNS, measure_call  # noqa: E402
 from lgnrob.models.tree_features import column_names, tree_matrix  # noqa: E402
+from memory_footprint import measure  # noqa: E402
 
 OUT = REPO / "results" / "selected_models" / "trees"
 
@@ -104,53 +108,89 @@ def warm_up(n_features: int) -> None:
                            n_jobs=1).fit(X, y)
 
 
-def infer_rf_compiled(clf, X, reps: int = 20):
-    """Random forest inference through tl2cgen's COMPILED C model.
-
-    treelite 4.x split its two predictors: GTIL is an interpreter and is what
-    `lgnrob.models.trees._infer_rf_treelite` uses; the C compiler moved to
-    tl2cgen. The difference is not marginal -- measured on compas/random_forest
-    (6254 nodes): GTIL 6774 ns/sample, compiled 2035 ns/sample, 3.3x. Against
-    XGBoost's vectorised native predictor, timing the interpreter would report
-    treelite's implementation rather than the model, which is the same mistake
-    as timing sklearn's Python per-tree dispatch.
-
-    Returns (preds, best_seconds, engine) and falls back to the caller's path
-    if tl2cgen is unavailable, recording which engine actually ran. Predictions
-    are checked against sklearn's own `predict`: tl2cgen currently bundles an
-    older treelite than the one that serialises the model, and it warns about
-    it, so agreement is verified rather than assumed.
-    """
+def compiled_predictor(clf, X):
+    """The tree model compiled to C by tl2cgen, as a call that predicts X on one
+    thread. Its predictions are checked against the library's own: tl2cgen
+    bundles an older treelite than the one that reads the model."""
     import tempfile
 
     import tl2cgen
     import treelite
 
-    X = np.ascontiguousarray(X, dtype=np.float64)
     ref = clf.predict(X)
-    tl = treelite.sklearn.import_model(clf)
-    lib = str(Path(tempfile.mkdtemp()) / "rf.so")
+    boosted = hasattr(clf, "get_booster")
+    if boosted:
+        tl, dtype = treelite.frontend.from_xgboost(clf.get_booster()), "float32"
+    else:
+        model = clf
+        if not hasattr(clf, "estimators_"):     # a lone tree: a forest of one
+            from sklearn.ensemble import RandomForestClassifier
+            model = RandomForestClassifier(n_estimators=1)
+            model.estimators_ = [clf]
+            for a in ("n_classes_", "classes_", "n_outputs_", "n_features_in_"):
+                setattr(model, a, getattr(clf, a))
+        tl, dtype = treelite.sklearn.import_model(model), "float64"
+    lib = str(Path(tempfile.mkdtemp(prefix="trees-c-")) / "trees.so")
     tl2cgen.export_lib(tl, toolchain="gcc", libpath=lib,
-                       params={"parallel_comp": 4}, verbose=False)
+                       params={"parallel_comp": 4}, verbose=False,
+                       options=["-march=native"])
     predictor = tl2cgen.Predictor(lib, nthread=1)
-    dm = tl2cgen.DMatrix(X, dtype="float64")
+    dm = tl2cgen.DMatrix(np.ascontiguousarray(X, dtype=dtype), dtype=dtype)
 
-    out = predictor.predict(dm)
-    flat = out.reshape(len(X), -1)
-    preds = (flat[:, -1] > 0.5).astype(int) if flat.shape[1] > 1 else (flat[:, 0] > 0.5).astype(int)
+    def call():
+        return predictor.predict(dm, pred_margin=boosted)
+
+    out = np.asarray(call()).reshape(len(X), -1)[:, -1]
+    preds = (out > (0.0 if boosted else 0.5)).astype(int)
     if not np.array_equal(preds, ref):
         raise AssertionError(
-            f"tl2cgen disagrees with sklearn on "
+            f"tl2cgen disagrees with the library on "
             f"{int((preds != ref).sum())}/{len(ref)} rows; its timing would "
             f"describe a different model")
+    return call
 
-    predictor.predict(dm)                       # warm-up, discarded
+
+def infer_rf_compiled(clf, X, reps: int = 20):
+    """Random forest through tl2cgen: (predictions, best seconds, engine)."""
+    call = compiled_predictor(clf, X)
+    call()                                      # warm-up, discarded
     best = float("inf")
     for _ in range(reps):
         t0 = time.perf_counter()
-        predictor.predict(dm)
+        call()
         best = min(best, time.perf_counter() - t0)
-    return ref, best, "tl2cgen_compiled"
+    return clf.predict(X), best, "tl2cgen_compiled"
+
+
+def time_trained(datasets, seeds, out_path: Path, root: Path) -> int:
+    """Time the trees already trained, with their library's own predict, without
+    touching their records (protocol: lgnrob.models.cbench)."""
+    from joblib import load
+
+    records = []
+    for ds in datasets:
+        for seed in seeds:
+            enc = load_encoded(ds, seed=seed)
+            X = _tile_to(tree_matrix(enc.specs, enc.X_test)[0])
+            for name in ("decision_tree", "random_forest", "xgboost"):
+                clf = load(root / name / ds / f"{name}_seed{seed}.joblib")
+                if hasattr(clf, "n_jobs"):
+                    clf.n_jobs = 1
+                m = measure_call(lambda: clf.predict(X), len(X))
+                records.append({"dataset": ds, "model": name, "seed": seed,
+                                "n_samples": len(X), **m})
+                print(f"  {ds}/{name}/seed{seed}  {m['ns_per_sample']:.1f} ns", flush=True)
+    cpu = next((line.split(":", 1)[1].strip() for line in
+                Path("/proc/cpuinfo").read_text().splitlines()
+                if line.startswith("model name")), "unknown")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(
+        {"environment": {"cpu": cpu, "runs": RUNS, "min_run_s": MIN_RUN_S,
+                         "threads": 1, "estimator": "mean",
+                         "engine": "library predict"},
+         "per_seed": records}, indent=1))
+    print(f"wrote {out_path}")
+    return 0
 
 
 def node_count(name: str, clf) -> int:
@@ -161,21 +201,24 @@ def node_count(name: str, clf) -> int:
     return int(len(clf.get_booster().trees_to_dataframe()))
 
 
-def footprint_bytes(name: str, clf) -> int:
-    """The arrays a forward pass touches, consistent with the LGN/ReLU
-    definition: never the pickle, which stores fitted training state."""
-    def one(t):
-        # feature index (int32) + threshold (float64) + two children (int32)
-        # per node, plus one class score per leaf.
-        return int(t.node_count * (4 + 8 + 4 + 4) + t.n_leaves * 8)
+def footprint(path: Path, X_test) -> dict:
+    m = measure(path, X_test)
+    return {"footprint_bytes": m["footprint_bytes"],
+            "footprint_payload_bytes": m["payload_bytes"]}
 
-    if name == "decision_tree":
-        return one(clf.tree_)
-    if name == "random_forest":
-        return int(sum(one(e.tree_) for e in clf.estimators_))
-    df = clf.get_booster().trees_to_dataframe()
-    # xgboost: split feature, threshold, two child ids, and a leaf value.
-    return int(len(df) * (4 + 8 + 4 + 4 + 8))
+
+def fill_footprint(dataset: str, seeds, out_root: Path) -> None:
+    """Recompute the footprint of the trees already trained on this dataset."""
+    for seed in seeds:
+        enc = load_encoded(dataset, seed=seed)
+        Xte, _ = tree_matrix(enc.specs, enc.X_test)
+        for name in ("decision_tree", "random_forest", "xgboost"):
+            rp = out_root / name / dataset / f"{name}_seed{seed}.json"
+            if not rp.is_file():
+                continue
+            rec = json.loads(rp.read_text())
+            rec.update(footprint(rp.with_suffix(".joblib"), Xte))
+            rp.write_text(json.dumps(rec, indent=1))
 
 
 def run_dataset(dataset: str, seeds, out_root: Path, verbose=True) -> None:
@@ -211,10 +254,10 @@ def run_dataset(dataset: str, seeds, out_root: Path, verbose=True) -> None:
                 try:
                     _, infer_time, engine = infer_rf_compiled(clf, Xte_timed)
                 except ImportError:
-                    _, infer_time = _infer(clf, Xte_timed, time_inference=True)
+                    _, infer_time = _infer(clf, Xte_timed)
                     engine = "treelite_gtil"
             else:
-                _, infer_time = _infer(clf, Xte_timed, time_inference=True)
+                _, infer_time = _infer(clf, Xte_timed)
                 engine = "native_predict"
             acc = float(accuracy_score(yte, preds))
             n_nodes = node_count(name, clf)
@@ -233,7 +276,6 @@ def run_dataset(dataset: str, seeds, out_root: Path, verbose=True) -> None:
                 "infer_engine": engine,
                 "infer_n_timed": n_timed,
                 "n_nodes": n_nodes,
-                "footprint_bytes": footprint_bytes(name, clf),
                 "n_estimators": N_ESTIMATORS if name != "decision_tree" else 1,
                 "max_depth": MAX_DEPTH if name != "decision_tree" else None,
                 "dt_max_leaf_nodes": (dt_max_leaves(len(ytr))
@@ -241,6 +283,7 @@ def run_dataset(dataset: str, seeds, out_root: Path, verbose=True) -> None:
             }
             dump(clf, d / f"{stem}.joblib")
             rec["checkpoint_bytes"] = (d / f"{stem}.joblib").stat().st_size
+            rec.update(footprint(d / f"{stem}.joblib", Xte))
             (d / f"{stem}.json").write_text(json.dumps(rec, indent=1))
             if verbose:
                 ins = rec["infer_time_per_sample_ns"]
@@ -257,6 +300,11 @@ def main(argv=None) -> int:
                    help="index into DATASETS, for a SLURM array")
     p.add_argument("--seeds", type=int, default=N_SEEDS)
     p.add_argument("--out", default=None)
+    p.add_argument("--footprint-only", action="store_true",
+                   help="recompute the footprint of the trees already trained")
+    p.add_argument("--time-only", default=None, metavar="OUT_JSON",
+                   help="time the inference of the trees already trained, into "
+                        "this file; trains nothing and changes no record")
     args = p.parse_args(argv)
 
     # Single-threaded everywhere except the RF's own n_jobs, which is part of
@@ -268,9 +316,14 @@ def main(argv=None) -> int:
                 else [DATASETS[args.task_id]] if args.task_id is not None
                 else list(DATASETS))
     out_root = Path(args.out) if args.out else OUT
+    if args.time_only:
+        return time_trained(datasets, range(args.seeds), Path(args.time_only), out_root)
     for ds in datasets:
         print(f"{ds}")
-        run_dataset(ds, range(args.seeds), out_root)
+        if args.footprint_only:
+            fill_footprint(ds, range(args.seeds), out_root)
+        else:
+            run_dataset(ds, range(args.seeds), out_root)
     print(f"\nwrote {out_root}/<model>/<dataset>/<model>_seed<N>.{{json,joblib}}")
     return 0
 

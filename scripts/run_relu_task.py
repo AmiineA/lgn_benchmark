@@ -13,6 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from relu_grid_config import DATASET_GRIDS, SEEDS  # noqa: E402
+from sizes import relu_name  # noqa: E402
 
 _TRAIN_RELU = Path(__file__).resolve().parent / "train_relu.py"
 
@@ -21,6 +22,9 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--dataset", required=True, choices=list(DATASET_GRIDS.keys()))
     p.add_argument("--task-id", type=int, required=True)
+    p.add_argument("--select-fraction", type=float, default=0.0,
+                   help="early stopping, with the width judged on this held-out "
+                        "share of the training split; use a separate --out")
     p.add_argument("--out", default="results/relu")
     args = p.parse_args()
 
@@ -33,7 +37,7 @@ def main():
     print(f"[task {args.task_id}/{len(grid) - 1}] {args.dataset} arch={combo['arch']}")
 
     for seed in SEEDS:
-        stem = f"relu_{combo['arch']}_seed{seed}"
+        stem = relu_name(combo['arch'], seed)
         result_json = Path(args.out) / args.dataset / f"{stem}.json"
         if result_json.is_file():
             print(f"  seed={seed}: already done, skipping")
@@ -43,6 +47,11 @@ def main():
             sys.executable, str(_TRAIN_RELU),
             "--dataset", args.dataset, "--arch", combo["arch"], "--seed", str(seed),
             "--out", args.out,
+            # Patience in epochs: at 50, some 4-unit networks on German Credit
+            # (3 steps per epoch) stopped before learning anything.
+            *(["--early-stopping", "--n-iter-no-change", "200", "--no-checkpoint",
+               "--select-fraction", str(args.select_fraction)]
+              if args.select_fraction else []),
         ], check=True)
 
     print(f"done: {args.dataset} task {args.task_id}")

@@ -11,8 +11,7 @@ of T bits, bit t = [v > theta_t]:
 
 MNIST at one bit per pixel is Petersen et al.'s binarized MNIST (difflogic,
 NeurIPS 2022, and the MNIST LogicTreeNets of the convolutional LGN paper,
-NeurIPS 2024), and it is the encoding the earlier SAT experiments in
-~/difflogic_verify used (`x.round()`). CIFAR-10 at three thresholds is the
+NeurIPS 2024): `x.round()`. CIFAR-10 at three thresholds is the
 2-bit input of difflogic's CIFAR models and of LogicTreeNet-S/M.
 
 THE DISTANCE this induces. Every block is a thermometer feature with
@@ -32,7 +31,7 @@ models consume, with channel index c * T + t. Both directions live here so the
 layout is defined once.
 
 RAW DATA comes from torchvision and is downloaded into `LGNROB_DATA` (default
-~/.cache/lgnrob/raw). Alliance compute nodes have no network, so run
+~/.cache/lgnrob/raw). Cluster compute nodes often have no network, so run
 `python -m lgnrob.datasets.images --prefetch` on a login node first.
 """
 
@@ -55,13 +54,8 @@ CONFIG = {
     "cifar10":       ("CIFAR10",      3, 32, 32, (0.25, 0.5, 0.75)),
 }
 DATASETS = tuple(CONFIG)
-N_CLASSES = 10
-
 # Validation images held out from the END of the official training split, for
 # model selection. Petersen et al. use 50k/10k on MNIST and 45k/5k on CIFAR-10.
-VAL_SIZE = {"mnist": 10_000, "fashion_mnist": 10_000, "cifar10": 5_000}
-
-
 def shape_of(dataset: str) -> tuple[int, int, int, int]:
     """(C, H, W, T) of a dataset's encoding."""
     _, c, h, w, thr = CONFIG[dataset]
@@ -87,25 +81,6 @@ def binarize(images: np.ndarray, thresholds) -> np.ndarray:
     thr = np.asarray(thresholds, dtype=np.float32)
     bits = images[..., None] > thr            # (N, C, H, W, T)
     return bits.reshape(len(images), -1).astype(np.int8)
-
-
-def to_image(x, dataset: str):
-    """Flat bits (N, C*H*W*T) -> (N, C*T, H, W), channel index c*T + t.
-
-    Works on numpy arrays and torch tensors alike (only reshape/transpose)."""
-    c, h, w, t = shape_of(dataset)
-    x = x.reshape(-1, c, h, w, t)
-    if hasattr(x, "permute"):
-        return x.permute(0, 1, 4, 2, 3).reshape(-1, c * t, h, w)
-    return x.transpose(0, 1, 4, 2, 3).reshape(-1, c * t, h, w)
-
-
-def train_val_split(enc: Encoded):
-    """(X_tr, y_tr, X_val, y_val): the last VAL_SIZE training images become the
-    validation set. Fixed, so every family selects on the same images."""
-    n_val = VAL_SIZE[enc.dataset]
-    return (enc.X_train[:-n_val], enc.y_train[:-n_val],
-            enc.X_train[-n_val:], enc.y_train[-n_val:])
 
 
 def specs_for(dataset: str) -> list[FeatureSpec]:

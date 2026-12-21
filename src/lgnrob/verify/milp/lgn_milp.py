@@ -1,103 +1,30 @@
 """
-MILP backend (Gurobi) for LGN adversarial-distance verification -- a
-baseline alternative to the Z3/SAT backend (lgn_circuit.CachedLgnCircuit +
-robustness/variant_c.py's L_inf / robustness/variant_d.py's L_1), solved to
-PROVEN OPTIMALITY via a single direct MILP optimization per point.
+The MILP of an LGN robustness query (Gurobi), the formulation of the paper:
+binary input bits, one continuous [0, 1] variable per gate forced
+to its exact 0/1 value by the convex-hull rows of AND, OR or XOR, the input
+domain (thermometer monotonicity, one-hot blocks), the class flip, and the
+weighted L1 (or Linf) distance to the original point as the objective.
 
-Drop-in swappable with the Z3 side for a single attacked point:
-MilpSearch.search() returns the same core keys as
-LgnVariantCSearch.search()/LgnVariantDSearch.search() --
-{"robust", "distance", "lower", "flip_to_class", "n_examples", "n_queries",
-"search_time_s", "changed_features"} -- plus MILP-only "instrumentation".
-Reuses existing infrastructure rather than duplicating it: model/checkpoint
-loading is models.lgn.load_lgn_checkpoint (caller's responsibility, exactly
-as for the Z3 side's compute_rob_*_lgn), bit layout is
-robustness.lgn_circuit.lgn_layout / compute_feature_weights_lgn, adversarial
--example validation against the REAL PyTorch forward pass is
-robustness.lgn_circuit.validate_adversarial_example_lgn, and
-"changed_features" is robustness.feature_importance.changed_feature_names_lgn.
+ClearLGN (verify/clearlgn/) uses this same builder through two optional
+arguments of build_milp_model, `reduction` and `budget`; without them the
+model is the unreduced formulation, rung 1 of the ablation ladder.
 
-Tie-break convention: identical to lgn_circuit.flip_constraint (argmax's
-lower-index-wins rule), but that function encodes it as a strict/non-strict
-choice per (pred_class, other_class) pair -- NOT as a single scalar delta,
-despite a naive MILP misclassification constraint
-(s_c >= s_y + delta - M*(1-u_c)) suggesting one. See _tie_delta: delta is
-ADAPTIVE, one value per rival class, exactly mirroring flip_constraint.
-
-Baseline scope only -- deliberately NOT implemented here (would contaminate
-timing comparisons against the Z3 baseline, these come later):
-no warm starts, no custom cuts/heuristics tuning, no circuit-level
-presolve/simplification pass of our own (every gate constraint for the
-FULL literal circuit is always emitted -- Gurobi's own default internal MIP
-presolve is left untouched, since that is just "how Gurobi solves a model
-handed to it", not a technique we are adding on top), and no model reuse
-across points or queries -- a fresh gp.Model is built from scratch for
-every MilpSearch.search() call.
-
-ClearLGN (robustness/clearlgn/) is that circuit-level reduction, added as a
-LAYER ON TOP rather than folded in here. It reaches this module through
-exactly two optional arguments of build_milp_model -- `reduction` and
-`budget` -- both defaulting to absent. With both absent the emitted model is
-the baseline above, unchanged: same rows, same order, same names. That is
-what makes the ablation ladder meaningful, since rung 1 IS this baseline and
-must not quietly acquire any of the reduction's benefit. The one structural
-change made for ClearLGN's sake is that the circuit is now read from a
-robustness.gatenet.GateNet instead of being walked out of the torch module
-inline; GateNet extracts the same `selected_inputs` wiring and
-`weights.argmax(-1)` operators, so this is a change of plumbing, not of
-formulation.
-
-gurobipy is an OPTIONAL dependency: this module (and the rest of the
-package) imports cleanly without it installed; only actually building/
-solving a model requires it (see require_gurobi()) and a Gurobi license.
+Ties between class scores go to the lower class index, as torch's argmax:
+see _tie_delta.
 """
 
-import time
-
 import numpy as np
-import torch
+import gurobipy as gp
+import scipy.sparse as sp
+from gurobipy import GRB
 
-from lgnrob.config_lgn import CATEGORICAL_SWITCH_COST
-from lgnrob.verify.gatenet import GateNet
-from lgnrob.verify.lgn_circuit import (
-    validate_adversarial_example_lgn, AdversarialExampleInvalid,
-)
-from lgnrob.verify.feature_importance import changed_feature_names_lgn
-from lgnrob.verify.sampling import select_sample_indices
-
-try:
-    import gurobipy as gp
-    from gurobipy import GRB
-    _HAS_GUROBI = True
-except ImportError:
-    _HAS_GUROBI = False
-
-
-def require_gurobi():
-    if not _HAS_GUROBI:
-        raise RuntimeError(
-            "gurobipy is not installed -- the MILP backend needs it "
-            "(pip install 'lgn-benchmark[milp]', or 'pip install gurobipy' "
-            "directly) plus a valid Gurobi license. The Z3 backend "
-            "(robustness.variant_c / robustness.variant_d) has no such "
-            "dependency and remains fully usable without it."
-        )
+from lgnrob.config import CATEGORICAL_SWITCH_COST
 
 
 # ---------------------------------------------------------------------------
-# Gate linearization: one generic helper for all 16 difflogic op ids,
-# identical op-id table to lgn_circuit._gate_expr (verified against
-# difflogic's own functional.py bin_op; cross-checked truth-table-exact
-# against this module's own table during development).
-#
-# 6 ops (A, B, NOT A, NOT B, constants 0/1) reduce to a plain equality
-# constraint (the "EQ bucket"); the remaining 10 reduce to one of
-# AND/OR/XOR with 0-2 of the two inputs complemented and (for NAND/NOR/
-# XNOR specifically) the output complemented -- z is replaced by 1-z, per
-# the task spec's own phrasing, rather than pushing the complementation
-# onto the inputs via De Morgan (a XOR(1-a,b) reformulation of XNOR would
-# also be correct, but doesn't match the "z replaced by 1-z" wording of
-# what was asked).
+# Gate linearization. 6 of the 16 difflogic operators are a copy, a negation
+# or a constant of an input (_EQ_RHS below); the other 10 are AND, OR or XOR
+# with some of the inputs and the output complemented (NAND = 1 - AND, ...).
 # ---------------------------------------------------------------------------
 
 _EQ_OPS = {
@@ -123,6 +50,14 @@ _PRIM_OPS = {
     14: ("AND", False, False, True),   # NAND = 1 - AND(a, b)
 }
 
+
+# ---------------------------------------------------------------------------
+# Row-by-row gate rows: the readable reference. build_milp_model(bulk=False)
+# emits the circuit through these, one gate at a time;
+# tests/test_clearlgn_equivalence.py checks that the bulk builder below emits
+# the same rows, and tests/test_milp_lgn.py checks each operator's rows
+# against its truth table.
+# ---------------------------------------------------------------------------
 
 def _add_gate_constraints(m, op_id, a, b, z, name):
     """Adds the linear constraints forcing the CONTINUOUS [0, 1] var z to
@@ -156,26 +91,76 @@ def _add_gate_constraints(m, op_id, a, b, z, name):
         raise AssertionError(op_id)  # pragma: no cover
 
 
+def _build_gate_circuit(m, gatenet, node_value, reduction=None):
+    """
+    One continuous z var per gate, constrained by _add_gate_constraints.
+
+    `node_value` is a dict, pre-populated with the input bits' values (a
+    Gurobi Var, or a plain float for a bit frozen by ClearLGN) and filled in
+    here for every gate node.
+
+    `reduction`, when given, is a clearlgn.reduce.Reduction. Its effect is
+    entirely local to this loop:
+      - a gate in `dead_nodes` is not emitted at all;
+      - a gate with verdict ("const", v) becomes the float v -- no variable,
+        no rows, and the value folds into the class-score constant;
+      - a gate with verdict ("alias", root, parity) becomes node_value[root]
+        or 1 - node_value[root] -- again no variable and no rows;
+      - anything else is emitted exactly as in the unreduced case, with its
+        predecessor references read out of node_value, which already holds
+        the resolved value of any contracted predecessor.
+
+    Returns (class_chunks, gate_vars): class_chunks[c] is the list of value
+    expressions GroupSum assigns to class c (Vars, floats, or LinExprs), and
+    gate_vars is every z Var actually created, in creation order, for the
+    "all z_g are within 1e-9 of 0/1" validation.
+    """
+    gate_vars = []
+    verdicts = reduction.gate_verdict if reduction is not None else {}
+    dead = reduction.dead_nodes if reduction is not None else frozenset()
+
+    for layer in range(1, gatenet.n_layers + 1):
+        offset = gatenet.gate_offset(layer)
+        for gi in gatenet.gates_in_layer(layer):
+            node = gatenet.node_of_gate(gi)
+            if node in dead:
+                continue
+            g = gi - offset                     # index within the layer
+            layer_idx = layer - 1
+            verdict = verdicts.get(node)
+            if verdict is not None:
+                if verdict[0] == "const":
+                    node_value[node] = float(verdict[1])
+                else:
+                    _, root, parity = verdict
+                    src = node_value[root]
+                    node_value[node] = (1 - src) if parity else src
+                continue
+            a = node_value[int(gatenet.pred_a[gi])]
+            b = node_value[int(gatenet.pred_b[gi])]
+            z = m.addVar(lb=0.0, ub=1.0, vtype=GRB.CONTINUOUS, name=f"z_{layer_idx}_{g}")
+            _add_gate_constraints(m, int(gatenet.op_ids[gi]), a, b, z,
+                                  name=f"gate_{layer_idx}_{g}")
+            node_value[node] = z
+            gate_vars.append(z)
+
+    class_chunks = [
+        [node_value[node] for node in group] for group in gatenet.output_groups()
+    ]
+    return class_chunks, gate_vars
+
+
 # ---------------------------------------------------------------------------
-# Bulk gate emission.
-#
-# The circuit contributes ~4G rows, and emitting them one at a time through
-# `addConstr` costs ~29 us per gate in gurobipy call overhead -- which on
-# these models is the single largest term in the whole pipeline, larger than
-# the solve. Measured on 6000 three-term rows: addConstr 114 ms,
-# addLConstr+LinExpr 28 ms, addMConstr with a scipy CSR 7.3 ms. So the rows
-# are assembled as COO triplets in numpy and handed over in ONE call.
-#
-# This changes HOW the rows are emitted, never WHICH rows: the system below
-# is the same eq. (7)/(8) linearization _add_gate_constraints writes, and
-# tests/test_clearlgn_equivalence.py checks the two builders produce models
-# with identical constraint matrices (as multisets of rows) and identical
-# optima. The row-by-row builder is kept as the readable reference the fast
-# path is tested against.
+# Gate rows, emitted in bulk: the circuit contributes ~4G rows, and adding
+# them one at a time through addConstr costs ~29 us per gate in gurobipy call
+# overhead, more than the solve itself on these models. Measured on 6000
+# three-term rows: addConstr 114 ms, addLConstr+LinExpr 28 ms, addMConstr with
+# a scipy CSR 7.3 ms. So the rows are assembled as COO triplets in numpy and
+# handed over in ONE call.
 #
 # Affine forms. Every node's value is written  c * x[col] + o  with
-# c in {-1, 0, +1}; c = 0 means the node is a constant (a bit frozen by
-# Lemma 5, or a gate certified constant by Theorem 8) and contributes only to
+# c in {-1, 0, +1}; c = 0 means the node is a constant (a frozen input bit,
+# or a gate ClearLGN certified constant) and contributes only to
 # the right-hand side. A contracted gate takes its root's form with the sign
 # flipped and the offset complemented when the parity is odd. Because
 # `alias_root` is always a fully RESOLVED root, all four cases are pure
@@ -261,7 +246,6 @@ def _affine_forms(gatenet, reduction, n_free_bits, bit_col, bit_const):
 
 def _add_gate_constraints_bulk(m, gatenet, columns, coef, col, off, gate_col):
     """Emit every gate row of the surviving circuit in a single addMConstr."""
-    import scipy.sparse as sp
 
     survives = np.flatnonzero(gate_col >= 0)
     if len(survives) == 0:
@@ -325,89 +309,12 @@ def _add_gate_constraints_bulk(m, gatenet, columns, coef, col, off, gate_col):
     m.addMConstr(A, columns, np.concatenate(sense), np.concatenate(rhs))
 
 
-def _build_gate_circuit(m, gatenet, node_value, reduction=None):
-    """
-    Gurobi counterpart to lgn_circuit.encode_lgn_circuit: one continuous z
-    var per gate, constrained by _add_gate_constraints.
-
-    Takes a robustness.gatenet.GateNet rather than the torch module. That
-    extraction reads the SAME two pieces of state this function used to read
-    inline (`selected_inputs` for the wiring, `weights.argmax(-1)` for the
-    hardened operator) and asserts the strict layering they imply, so with
-    `reduction=None` the emitted rows -- their number, their order and their
-    names -- are exactly what this function emitted before. The indirection
-    exists so that the SAME builder can also emit a ClearLGN-REDUCED circuit
-    (robustness/clearlgn/), instead of a second builder that would have to be
-    kept in step with this one by test alone.
-
-    `node_value` is a dict, pre-populated with the input bits' values (a
-    Gurobi Var, or a plain float for a bit frozen by Lemma 5) and filled in
-    here for every gate node.
-
-    `reduction`, when given, is a clearlgn.reduce.Reduction. Its effect is
-    entirely local to this loop:
-      - a gate in `dead_nodes` is not emitted at all;
-      - a gate with verdict ("const", v) becomes the float v -- no variable,
-        no rows, and the value folds into the class-score constant;
-      - a gate with verdict ("alias", root, parity) becomes node_value[root]
-        or 1 - node_value[root] -- again no variable and no rows;
-      - anything else is emitted exactly as in the unreduced case, with its
-        predecessor references read out of node_value, which already holds
-        the resolved value of any contracted predecessor.
-
-    Returns (class_chunks, gate_vars): class_chunks[c] is the list of value
-    expressions GroupSum assigns to class c (Vars, floats, or LinExprs), and
-    gate_vars is every z Var actually created, in creation order, for the
-    "all z_g are within 1e-9 of 0/1" validation.
-    """
-    gate_vars = []
-    verdicts = reduction.gate_verdict if reduction is not None else {}
-    dead = reduction.dead_nodes if reduction is not None else frozenset()
-
-    for layer in range(1, gatenet.n_layers + 1):
-        offset = gatenet.gate_offset(layer)
-        for gi in gatenet.gates_in_layer(layer):
-            node = gatenet.node_of_gate(gi)
-            if node in dead:
-                continue
-            g = gi - offset                     # index within the layer
-            layer_idx = layer - 1               # 0-based, as the names always were
-            verdict = verdicts.get(node)
-            if verdict is not None:
-                if verdict[0] == "const":
-                    node_value[node] = float(verdict[1])
-                else:
-                    _, root, parity = verdict
-                    src = node_value[root]
-                    node_value[node] = (1 - src) if parity else src
-                continue
-            a = node_value[int(gatenet.pred_a[gi])]
-            b = node_value[int(gatenet.pred_b[gi])]
-            z = m.addVar(lb=0.0, ub=1.0, vtype=GRB.CONTINUOUS, name=f"z_{layer_idx}_{g}")
-            _add_gate_constraints(m, int(gatenet.op_ids[gi]), a, b, z,
-                                  name=f"gate_{layer_idx}_{g}")
-            node_value[node] = z
-            gate_vars.append(z)
-
-    class_chunks = [
-        [node_value[node] for node in group] for group in gatenet.output_groups()
-    ]
-    return class_chunks, gate_vars
-
-
 # ---------------------------------------------------------------------------
-# Input-domain constraints (matches lgn_circuit.NumericBitSpec/CatBitSpec's
-# validity semantics, restated directly per the task's own formulation
-# rather than reusing lgn_circuit.numeric_domain_constraint/
-# cat_domain_constraint -- those build z3.Or-over-options expressions and
-# also carry the Z3-side's "stay pinned"/all-zero-vocabulary exceptions
-# (see cat_domain_constraint's docstring), which the MILP spec does not
-# call for: every categorical block here is always free to move to any of
-# its `length` valid one-hot positions).
+# Input domain, objective terms and the tie rule
 # ---------------------------------------------------------------------------
 
 def _is_const(v):
-    """A bit fixed by Lemma 5 is passed through as a plain float instead of a
+    """A frozen input bit is passed through as a plain float instead of a
     Gurobi Var (see build_milp_model), so validity rows have to know the
     difference. With no reduction every bit is a Var and every branch below
     that mentions constants is dead code."""
@@ -420,7 +327,7 @@ def _add_numeric_domain(m, bits, feat):
     A row all of whose bits were frozen carries no variable. Gurobi rejects
     such a row, and it would be vacuous anyway -- but only if it actually
     HOLDS, so it is asserted rather than skipped silently: a violated one
-    would mean Lemma 5 fixed a bit to a value outside X, which is a
+    would mean freezing fixed a bit to an invalid encoding, which is a
     soundness bug and not something to shrug off."""
     if feat.encoding == "thermometer":
         for i in range(feat.width - 1):
@@ -465,9 +372,7 @@ def _numeric_l1_expr(bits, feat, orig_level):
     thermometer bits, exact by monotonicity (no abs-value linearization, no
     auxiliary variables) -- t[i] = 1 iff level > i (0-based bit index), so:
         |v - v0| = sum_{i >= v0} t[i] + sum_{i < v0} (1 - t[i])
-    (equivalent to the task's 1-based "i > v0_f" / "i <= v0_f" split, just
-    restated 0-based to match this repo's own bit convention -- see
-    lgn_circuit.numeric_domain_constraint)."""
+    (bit indices 0-based)."""
     width = feat.width
     return (gp.quicksum(bits[i] for i in range(orig_level, width))
             + gp.quicksum(1 - bits[i] for i in range(orig_level)))
@@ -475,8 +380,7 @@ def _numeric_l1_expr(bits, feat, orig_level):
 
 # ---------------------------------------------------------------------------
 # Adaptive tie-break: NOT a single scalar delta -- see module docstring.
-# Mirrors lgn_circuit.flip_constraint exactly (argmax's lower-index-wins
-# rule): a rival with a HIGHER class index must strictly exceed pred's
+# It follows argmax's rule exactly (the lower index wins a tie): a rival with a HIGHER class index must strictly exceed pred's
 # score (delta=1, since scores are integer popcounts, s_c > s_y is exactly
 # s_c >= s_y + 1); a rival with a LOWER class index only needs to match it
 # (delta=0 -- a tie resolves TO the lower index, which is a real flip).
@@ -487,21 +391,10 @@ def _tie_delta(pred_class, other_class):
 
 
 # ---------------------------------------------------------------------------
-# Instrumentation
+# Model statistics, read by ClearLGN's instrumentation
 # ---------------------------------------------------------------------------
 
-_STATUS_NAMES = {}
-
-
-def _status_name(code):
-    if not _STATUS_NAMES and _HAS_GUROBI:
-        for name in dir(GRB.Status):
-            if name.isupper():
-                _STATUS_NAMES[getattr(GRB.Status, name)] = name
-    return _STATUS_NAMES.get(code, str(code))
-
-
-def _model_size(m):
+def model_size(m):
     m.update()
     return {
         "n_binary_vars": int(m.NumBinVars),
@@ -511,13 +404,15 @@ def _model_size(m):
     }
 
 
-def _root_relaxation(m):
+def root_relaxation(m, time_limit=None):
     """Solves the LP relaxation (all integrality dropped) as a SEPARATE
     gp.Model.relax() solve, purely for instrumentation -- not a technique
     applied to the real MILP solve itself (that still sees the full
     integer model), so this does not count as "presolving the circuit"."""
     relaxed = m.relax()
     relaxed.Params.OutputFlag = 0
+    if time_limit is not None:           # then (None, iterations) if reached
+        relaxed.Params.TimeLimit = time_limit
     relaxed.optimize()
     if relaxed.Status == GRB.OPTIMAL:
         return float(relaxed.ObjVal), int(relaxed.IterCount)
@@ -525,27 +420,21 @@ def _root_relaxation(m):
 
 
 # ---------------------------------------------------------------------------
-# The model builder -- ONE builder for both the unreduced model (this
-# module's own baseline, ablation rung 1) and the ClearLGN-reduced one
-# (robustness/clearlgn/). Called with reduction=None and budget=None it
-# emits exactly the model MilpSearch has always emitted: same rows, same
-# order, same names. tests/test_milp_lgn.py, tests/test_milp_parity.py and
-# tests/test_milp_highs_parity.py pin that; tests/test_clearlgn_equivalence.py
-# pins that the reduced model has the same optimal value.
+# The model builder: one builder for the unreduced model (ablation rung 1)
+# and the ClearLGN-reduced one.
 # ---------------------------------------------------------------------------
 
 class BuiltModel:
     """What build_milp_model produced, for the caller to read solutions and
     instrumentation out of."""
 
-    __slots__ = ("input_values", "gate_vars", "node_value", "class_scores",
+    __slots__ = ("input_values", "gate_vars", "class_scores",
                  "u", "eps", "distance_expr", "other_classes")
 
-    def __init__(self, input_values, gate_vars, node_value, class_scores,
+    def __init__(self, input_values, gate_vars, class_scores,
                  u, eps, distance_expr, other_classes):
         self.input_values = input_values
         self.gate_vars = gate_vars
-        self.node_value = node_value
         self.class_scores = class_scores
         self.u = u
         self.eps = eps
@@ -567,7 +456,7 @@ def build_milp_model(m, gatenet, in_dim, example, pred_class, n_classes,
                      objective="l1", cat_switch_cost=CATEGORICAL_SWITCH_COST,
                      reduction=None, budget=None, bulk=True, target_class=None):
     """
-    Emits the formulation of the paper's Section 3 into the Gurobi model `m`.
+    Emits the LGN MILP into the Gurobi model `m`.
 
     `target_class` (optional) asks for the closest x classified as that class,
     instead of the closest x classified as anything but `pred_class`. It is a
@@ -575,26 +464,21 @@ def build_milp_model(m, gatenet, in_dim, example, pred_class, n_classes,
     so it needs no indicator binaries and no big-M.
 
     `reduction` (a clearlgn.reduce.Reduction) and `budget` (a float, the
-    beta of the paper's M(beta)) are the ONLY two ways ClearLGN influences
+    beta of the reduced model M(beta)) are the ONLY two ways ClearLGN influences
     the model. Both default to "absent", which is the unreduced baseline.
 
-      reduction -> input bits frozen by Lemma 5 are passed to the rows as
+      reduction -> frozen input bits are passed to the rows as
                    plain floats instead of binary variables (so they are
                    genuinely gone, not merely bounded), and gates certified
-                   constant or degenerate by Theorem 8 are folded away
-                   (see _build_gate_circuit).
+                   constant or degenerate by gate fixing are folded away
+                   (see _affine_forms).
       budget    -> one extra row, d(x^0, x) <= budget. This is the budget
-                   constraint of Definition 4, and it is what makes
-                   Theorem 8(a)'s dichotomy -- infeasible iff r* > beta --
+                   constraint, and it is what makes the dichotomy
+                   -- infeasible iff r* > beta --
                    the thing the solver's verdict reports.
 
-    `bulk` selects how the ~4G circuit rows reach Gurobi: True assembles them
-    as a sparse matrix and sends them in one addMConstr (~15x faster, see the
-    note above _ROW_TEMPLATES); False emits them one at a time through
-    _build_gate_circuit. Both produce the SAME model -- same rows, same
-    optimum -- and tests/test_clearlgn_equivalence.py checks that against the
-    row-by-row reference, which is kept precisely so the fast path has
-    something independent to be checked against.
+    `bulk=False` emits the circuit row by row (_build_gate_circuit), the
+    readable reference that the bulk builder is tested against.
     """
     frozen = reduction.frozen_bits if reduction is not None else {}
 
@@ -616,7 +500,6 @@ def build_milp_model(m, gatenet, in_dim, example, pred_class, n_classes,
     for block in cat_specs:
         _add_cat_domain(m, input_values[block.start:block.start + block.length], block)
 
-    node_value = None
     if bulk:
         coef, col, off, gate_col = _affine_forms(
             gatenet, reduction, n_free, bit_col, bit_const)
@@ -634,12 +517,11 @@ def build_milp_model(m, gatenet, in_dim, example, pred_class, n_classes,
             expr = gp.LinExpr(c[nz].tolist(), [columns[int(t)] for t in j[nz]])
             expr.addConstant(float(o.sum()))
             class_scores.append(expr)
-        per_class = gatenet.class_size
     else:
         node_value = {i: input_values[i] for i in range(in_dim)}
         class_chunks, gate_vars = _build_gate_circuit(m, gatenet, node_value, reduction)
-        per_class = len(class_chunks[0])
         class_scores = [gp.quicksum(chunk) for chunk in class_chunks]
+    per_class = gatenet.class_size
 
     other_classes = [c for c in range(n_classes) if c != pred_class]
     u = None
@@ -700,302 +582,10 @@ def build_milp_model(m, gatenet, in_dim, example, pred_class, n_classes,
         m.setObjective(eps, GRB.MINIMIZE)
 
     if budget is not None:
-        # The budget row of Definition 4. Under Linf, "eps <= budget" is
+        # The budget row. Under Linf, "eps <= budget" is
         # equivalent to bounding every per-feature term, because eps is
         # already constrained above each of them.
         m.addConstr(distance_expr <= budget, name="budget")
 
-    return BuiltModel(input_values, gate_vars, node_value, class_scores,
+    return BuiltModel(input_values, gate_vars, class_scores,
                       u, eps, distance_expr, other_classes)
-
-
-# ---------------------------------------------------------------------------
-# Search
-# ---------------------------------------------------------------------------
-
-class MilpSearch:
-    """
-    Builds and solves ONE MILP per attacked point (fresh gp.Model, no reuse
-    -- see module docstring), certifying r* -- the exact minimal adversarial
-    distance -- to proven optimality, or proving robustness via global
-    infeasibility of "some valid x' with f(x') != y" (no saturation-budget
-    query needed, unlike the Z3 side's bisection: MILP feasibility over the
-    UNCONSTRAINED distance is itself the full-perturbation-space check).
-
-    objective: "l1" (default -- sum of numeric + categorical costs) or
-    "linf" (max via one epsilon variable, eps >= every per-feature cost).
-    cat_switch_cost: CATEGORICAL_SWITCH_COST by default, a configurable
-    parameter (not hardcoded) per the task spec.
-    Requires a THERMOMETER-encoded checkpoint, same rationale as the Z3
-    side's L_inf/L_1 (Hamming distance == bucket distance only holds for
-    thermometer).
-    """
-
-    def __init__(self, model, in_dim, example_bits, pred_class, n_classes,
-                 numeric_specs, cat_specs, weights,
-                 objective="l1", cat_switch_cost=CATEGORICAL_SWITCH_COST,
-                 time_limit=None, seed=0,
-                 gatenet=None, reduction=None, budget=None, target_class=None):
-        require_gurobi()
-        for feat in numeric_specs:
-            if feat.encoding != "thermometer":
-                raise ValueError(
-                    f"MilpSearch requires a THERMOMETER-encoded checkpoint -- "
-                    f"got numeric_specs[{feat.name!r}].encoding={feat.encoding!r}"
-                )
-        if objective not in ("l1", "linf"):
-            raise ValueError(f"objective must be 'l1' or 'linf', got {objective!r}")
-
-        self.model = model
-        self.in_dim = in_dim
-        self.example = np.asarray(example_bits, dtype=np.float64)
-        self.pred_class = pred_class
-        self.n_classes = n_classes
-        self.numeric_specs = numeric_specs
-        self.cat_specs = cat_specs
-        self.weights = weights
-        self.objective = objective
-        self.cat_switch_cost = cat_switch_cost
-        self.time_limit = time_limit
-        self.seed = seed
-        # ClearLGN hooks. Both absent -> the unreduced baseline this class has
-        # always solved (ablation rung 1). `gatenet` is extracted from `model`
-        # on demand; callers that already have one (the ClearLGN loop, which
-        # reuses it across iterations) pass it in to avoid re-walking the
-        # torch module every solve.
-        self.gatenet = gatenet if gatenet is not None else GateNet.from_torch(model)
-        self.reduction = reduction
-        self.budget = budget
-        self.target_class = target_class
-
-        self.flip_to_class = None
-        self.search_time_s = None
-        self.instrumentation = None
-        self._gurobi_model = None
-        self._gate_vars = None
-        self._input_vars = None
-
-    def search(self):
-        t0 = time.perf_counter()
-
-        gm = gp.Model("lgn_milp")
-        gm.Params.OutputFlag = 0
-        gm.Params.Threads = 1
-        gm.Params.Seed = self.seed
-        gm.Params.IntFeasTol = 1e-9
-        gm.Params.FeasibilityTol = 1e-9
-        if self.time_limit is not None:
-            gm.Params.TimeLimit = self.time_limit
-
-        built = build_milp_model(
-            gm, self.gatenet, self.in_dim, self.example, self.pred_class,
-            self.n_classes, self.numeric_specs, self.cat_specs, self.weights,
-            objective=self.objective, cat_switch_cost=self.cat_switch_cost,
-            reduction=self.reduction, budget=self.budget,
-            target_class=self.target_class,
-        )
-        input_vars, gate_vars, u = built.input_values, built.gate_vars, built.u
-
-        build_time_s = time.perf_counter() - t0
-        size = _model_size(gm)
-
-        # Gurobi's size-limited free/"Restricted" license (the default for
-        # a bare `pip install gurobipy` with no license file, see the
-        # "Restricted license" banner printed at first use) refuses to
-        # optimize ANY model -- including the root relaxation solved for
-        # instrumentation -- past a fixed variable/constraint count,
-        # regardless of how easy or hard the actual problem is. This is a
-        # licensing ceiling, not an algorithmic one: treated the same way
-        # as an inconclusive Gurobi status (robust=None, see below) rather
-        # than crashing the caller, so a scale ladder can record "MILP
-        # stopped here because of the license, not because it got hard"
-        # and let the license-free Z3 side keep climbing past it.
-        try:
-            root_bound, root_iters = _root_relaxation(gm)
-            t_solve0 = time.perf_counter()
-            gm.optimize()
-            solve_time_s = time.perf_counter() - t_solve0
-            status = int(gm.Status)
-        except gp.GurobiError as e:
-            self.instrumentation = {
-                "status": "LICENSE_LIMIT", "error": str(e),
-                "build_time_s": build_time_s, "solve_time_s": None,
-                "root_relaxation_bound": None, "root_gap": None,
-                "root_simplex_iterations": None, "node_count": None,
-                "simplex_iterations": None, "mip_gap": None,
-                **size,
-            }
-            self._gurobi_model = gm
-            self._gate_vars = gate_vars
-            self._input_vars = input_vars
-            self._built = built
-            self.search_time_s = time.perf_counter() - t0
-            return {"robust": None, "distance": None, "lower": None}
-
-        instrumentation = {
-            "status": _status_name(status),
-            "build_time_s": build_time_s,
-            "solve_time_s": solve_time_s,
-            "root_relaxation_bound": root_bound,
-            "root_gap": (
-                None if root_bound is None or status not in (GRB.OPTIMAL,)
-                else (abs(gm.ObjVal - root_bound) / max(abs(gm.ObjVal), 1e-12))
-            ),
-            "root_simplex_iterations": root_iters,
-            "node_count": int(gm.NodeCount),
-            "simplex_iterations": int(gm.IterCount),
-            "mip_gap": float(gm.MIPGap) if status == GRB.OPTIMAL else None,
-            **size,
-        }
-        self.instrumentation = instrumentation
-        self._gurobi_model = gm
-        self._gate_vars = gate_vars
-        self._input_vars = input_vars
-        self._built = built
-        self.search_time_s = time.perf_counter() - t0
-
-        if status == GRB.INFEASIBLE:
-            return {"robust": True, "distance": None, "lower": None}
-
-        if status != GRB.OPTIMAL:
-            # Inconclusive (e.g. TIME_LIMIT before either an optimal proof
-            # or infeasibility was reached) -- deliberately NOT raised here:
-            # this method is the raw per-point solve, instrumentation and
-            # all. Verdict-POLICY enforcement (see __init__.py's docstring:
-            # every per-sample result must be 'flipped' or 'robust', never
-            # inconclusive) belongs to the caller -- attack_distance_milp
-            # raises on this below, but scripts/milp_scale_ladder.py calls
-            # MilpSearch.search() directly so it can inspect a timed-out
-            # point's instrumentation (bound, gap, node count so far)
-            # instead of losing it to an exception.
-            return {"robust": None, "distance": None, "lower": None}
-
-        xp = built.input_bits()
-        if self.target_class is not None:
-            self.flip_to_class = self.target_class
-        elif self.n_classes == 2:
-            self.flip_to_class = built.other_classes[0]
-        else:
-            self.flip_to_class = next(c for c in built.other_classes if u[c].X > 0.5)
-
-        validate_adversarial_example_lgn(
-            xp, self.pred_class, self.model, self.in_dim,
-            self.numeric_specs, self.cat_specs, orig_example=self.example,
-        )
-
-        return {"robust": False, "distance": float(gm.ObjVal), "lower": float(gm.ObjVal), "_xp": xp}
-
-    def gate_values(self):
-        """z_g for every gate in the just-solved model, in creation order --
-        exposed for the "all z_g within 1e-9 of 0/1" validation. Only valid
-        after a search() call that returned robust=False."""
-        return np.array([v.X for v in self._gate_vars])
-
-
-def attack_distance_milp(model, in_dim, example_bits, pred_class, n_classes,
-                          numeric_specs, cat_specs, weights,
-                          objective="l1", cat_switch_cost=CATEGORICAL_SWITCH_COST,
-                          time_limit=None, seed=0):
-    """Certifies a single point -- MILP counterpart to
-    variant_c.attack_distance_mixed_lgn / variant_d.attack_distance_sum_lgn.
-    Returns the same core keys those return (robust/distance/lower/
-    flip_to_class/n_examples/n_queries/search_time_s/changed_features), so a
-    caller can swap backends without touching its result-handling code."""
-    search = MilpSearch(
-        model, in_dim, example_bits, pred_class, n_classes,
-        numeric_specs, cat_specs, weights,
-        objective=objective, cat_switch_cost=cat_switch_cost,
-        time_limit=time_limit, seed=seed,
-    )
-    verdict = search.search()
-    if verdict["robust"] is None:
-        raise RuntimeError(
-            f"MILP solve for this point did not reach a conclusive verdict "
-            f"(Gurobi status={search.instrumentation['status']}, "
-            f"time_limit={time_limit}) -- per this package's verdict policy "
-            f"(see robustness/__init__.py), every result must be either "
-            f"'flipped' or 'robust', never inconclusive; raise time_limit if "
-            f"the model/machine is legitimately this slow."
-        )
-    xp = verdict.pop("_xp", None)
-    changed_features = (
-        None if verdict["robust"]
-        else changed_feature_names_lgn(search.example, xp, numeric_specs, cat_specs)
-    )
-    return {
-        **verdict,
-        "flip_to_class": search.flip_to_class,
-        "n_examples": 0 if verdict["robust"] else 1,
-        "n_queries": 1,
-        "search_time_s": search.search_time_s,
-        "changed_features": changed_features,
-        "instrumentation": search.instrumentation,
-    }
-
-
-def _summarize_milp(per_sample, y_test, correct_idx, skipped_incorrect, objective):
-    distances = np.array([r["distance"] for r in per_sample if not r["robust"]])
-    search_times = np.array([r["search_time_s"] for r in per_sample])
-    n_robust = sum(1 for r in per_sample if r["robust"])
-    key = "rob_l1" if objective == "l1" else "rob_linf"
-    return {
-        "n_samples": len(per_sample),
-        "n_correct": int(len(correct_idx)),
-        "n_total": int(len(y_test)),
-        f"{key}_mean": float(distances.mean()) if len(distances) else None,
-        f"{key}_std": float(distances.std()) if len(distances) else None,
-        "n_robust": n_robust,
-        "n_flipped": len(per_sample) - n_robust,
-        "robust_fraction": (n_robust / len(per_sample)) if per_sample else None,
-        "search_time_mean_s": float(search_times.mean()) if len(search_times) else None,
-        "skipped_incorrect": skipped_incorrect,
-        "per_sample": per_sample,
-    }
-
-
-def compute_rob_milp_lgn(dataset, model, meta, X_test_bits, y_test, n_classes=2,
-                          n_samples=50, seed=0, sample_indices=None,
-                          objective="l1", cat_switch_cost=CATEGORICAL_SWITCH_COST,
-                          time_limit=None, encoding_size=10):
-    """
-    Test-set driver, MILP counterpart to variant_c.compute_rob_mixed_lgn /
-    variant_d.compute_rob_l1_lgn -- same calling convention (dataset, an
-    already-loaded model+meta from models.lgn.load_lgn_checkpoint, and the
-    reconstructed test arrays), so it's a drop-in swap in
-    scripts/run_robustness_lgn.py alongside the existing compute_rob_*_lgn
-    functions.
-    """
-    from lgnrob.verify.lgn_circuit import lgn_layout, compute_feature_weights_lgn
-
-    numeric_encoding = meta["numeric_encoding"]
-    if numeric_encoding != "thermometer":
-        raise ValueError(
-            f"MILP L1/L_inf requires a THERMOMETER-encoded checkpoint -- "
-            f"got numeric_encoding={numeric_encoding!r} in checkpoint meta."
-        )
-    in_dim = meta["in_dim"]
-    numeric_specs, cat_specs = lgn_layout(
-        dataset, numeric_encoding=numeric_encoding, seed=seed, encoding_size=encoding_size,
-    )
-    weights = compute_feature_weights_lgn(numeric_specs)
-
-    X_test_bits = np.asarray(X_test_bits, dtype=np.float64)
-    with torch.no_grad():
-        X_t = torch.tensor(X_test_bits, dtype=torch.float32).round()
-        preds = model(X_t).argmax(-1).numpy()
-    correct_idx = np.where(preds == y_test)[0]
-    chosen, skipped_incorrect = select_sample_indices(correct_idx, n_samples, seed, sample_indices)
-
-    per_sample = []
-    for i in chosen:
-        pred_i = int(preds[i])
-        res = attack_distance_milp(
-            model, in_dim, X_test_bits[i], pred_i, n_classes,
-            numeric_specs, cat_specs, weights,
-            objective=objective, cat_switch_cost=cat_switch_cost,
-            time_limit=time_limit, seed=seed,
-        )
-        res["test_index"] = int(i)
-        per_sample.append(res)
-
-    return _summarize_milp(per_sample, y_test, correct_idx, skipped_incorrect, objective)

@@ -11,8 +11,7 @@ along and it is what the report's contribution list promises.
 DEPTH IS BOUNDED, AND THAT IS A REAL DECISION. sklearn's default
 `RandomForestClassifier` grows 100 unbounded trees; on adult that is roughly
 920,000 nodes, which no exact counterfactual method finishes on in reasonable
-time -- `lgn_benchmark` capped its own verifier at 50,000 nodes for exactly
-this reason and simply skipped anything larger. An unbounded forest would
+time. An unbounded forest would
 therefore not produce a robustness column at all, so the choice is not
 "bounded or unbounded", it is "bounded or absent".
 
@@ -25,21 +24,22 @@ can actually certify", not "the best tree ensemble obtainable".
 DEPTH IS NOT ADAPTED PER DATASET, AND THAT IS CHECKED, NOT ASSUMED. The worry
 a fixed depth is meant to guard against is a tree deep enough to memorise a
 few dozen training rows each. Requiring floor(log2(n_train)) - 3 >= MAX_DEPTH
-as a floor of "enough data per doubling of depth" gives 5.3 (students, the
-smallest dataset at 316 rows) up to 12.1 (adult, 36177 rows) -- every dataset
+as a floor of "enough data per doubling of depth" gives 6.6 (german_credit,
+the smallest dataset at 800 rows) up to 12.1 (adult, 36177 rows) -- every dataset
 clears MAX_DEPTH=5 with room to spare, so one fixed depth is already the
 per-dataset-adapted answer for every dataset in this benchmark; it would only
 need lowering if a much smaller dataset were added later.
 
 DT_MAX_LEAVES *is* adapted, because leaves (not depth) are what a single
 unbounded-depth tree can spend on memorisation, and the datasets range over
-two orders of magnitude in n_train (316 to 36177). The rule is >= 15 training
-rows per leaf on average: `min(50, max(8, n_train // 15))`. Every dataset
-hits the 50 ceiling except `students` (316 rows -> 21 leaves); 50 itself
-matches lgn_benchmark's own choice for the datasets large enough to reach it.
+45x in n_train (800 to 36177). The rule is >= 15 training rows per leaf on
+average: `min(50, max(8, n_train // 15))`. Every dataset here reaches the 50
+ceiling (german_credit: 800 // 15 = 53); 50 itself is a fixed
+choice, not a tuned one.
 15 rows/leaf is a rule of thumb, not a tuned value -- sklearn's own default
 `min_samples_leaf` is 1, and this is a much more conservative floor against a
-50-leaf tree on 316 rows landing some leaves on a single training point.
+50-leaf tree on a few hundred rows landing some leaves on a single training
+point.
 """
 
 from __future__ import annotations
@@ -71,9 +71,7 @@ N_SEEDS = 10
 def model_specs(seed: int, n_train: int) -> dict:
     """The three learners, constructed identically for every dataset except
     for `DT_MAX_LEAVES`, which is adapted to `n_train` -- see module
-    docstring. No other per-dataset hyperparameters: `lgn_benchmark` carried
-    tuned kwargs for adult and compas; reusing them would reintroduce exactly
-    the per-dataset branching this project removed everywhere else, and would
+    docstring. No other per-dataset hyperparameters: they would
     make "the random forest" mean something different on each row of the
     table.
     """

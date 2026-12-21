@@ -1,9 +1,9 @@
 """
-PART 1 -- static, NETWORK-LEVEL precomputation (Definition 11 + dead-gate
-removal). Everything here is a function of the circuit (and, for supp(), of
+Static, NETWORK-LEVEL precomputation (cone and support of every node, and
+dead-gate removal). Everything here is a function of the circuit (and, for supp(), of
 the feature partition of the input bits) alone. Nothing here looks at x^0 or
 at beta, so it is legitimately AMORTIZABLE across instances and is timed
-separately from the per-instance reduction, as Section 4.7 requires.
+separately from the per-instance reduction.
 
 cone vs supp -- these are NOT the same thing
 ============================================
@@ -11,20 +11,19 @@ cone vs supp -- these are NOT the same thing
     supp(p) = the set of FEATURES having at least one bit in cone(p)
 
 Both are stored; neither is ever substituted for the other. The distinction
-is load-bearing and the paper gives the counterexample: a gate reading
+is load-bearing. Counterexample: a gate reading
 t_{f,1} and a gate reading t_{f,3} of the same thermometer block have
 DISJOINT CONES, yet both depend on the single quantity v_f and cannot be
 varied independently without violating the monotonicity constraint
-t_{f,i+1} <= t_{f,i}. Proposition 14's splicing argument needs whole feature
-BLOCKS to be independently replaceable (Lemma 10), so its hypothesis is
+t_{f,i+1} <= t_{f,i}. The pair test's splicing argument needs whole feature
+BLOCKS to be independently replaceable, so its hypothesis is
 disjointness of SUPPORTS. Using disjoint cones there would certify pair-set
 exclusions that are simply false, and the resulting radius would be wrong
 while looking fine.
 
 Representation: Python `int` as a bitset. Arbitrary precision, `|` and `&`
 are single operations regardless of width, and `int.bit_count()` gives the
-popcount, so the forward sweep is O(G * n / 64) machine words exactly as
-the cost analysis of Section 4.8 claims.
+popcount, so the forward sweep is O(G * n / 64) machine words.
 
 Dead-gate removal: gates reaching no output group are deleted by backward
 reachability from the groups. Reported SEPARATELY from the per-instance
@@ -32,7 +31,7 @@ reduction, because it is amortizable and because -- on the
 `connections='unique'` square-layer architecture this repository trains
 (models/lgn.build_lgn) -- it is empirically a no-op: measured 0 dead gates
 on compas l5/k30, adult l5/k116 and wdbc l5/k300. It is implemented because
-it is part of Algorithm 1 and matters for pruned or non-square circuits, not
+it is part of ClearLGN and matters for pruned or non-square circuits, not
 because it contributes anything here. Folding it into the headline reduction
 ratio would be inflating that number with a constant zero.
 """
@@ -63,7 +62,7 @@ class StaticInfo:
         return len(self.dead_gate_nodes)
 
     def supports_disjoint(self, p, q):
-        """The hypothesis of Proposition 14 (prop:cone): supp(p) n supp(q) = 0.
+        """The hypothesis of the pair test: supp(p) n supp(q) = 0.
         NOT `cone(p) & cone(q) == 0` -- see the module docstring."""
         return (self.supp[p] & self.supp[q]) == 0
 

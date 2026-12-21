@@ -13,7 +13,7 @@ as 40 indicator columns, Cover_Type in 1..7.
 
 Two choices, both recorded here because they define the dataset:
   * Label: Class = 1 iff Cover_Type == 2 (Lodgepole Pine, 48.8% of rows),
-    the binary task of Veritas (Devos et al., ICML 2021).
+    the binary task of Veritas (Devos et al., 2021).
   * The indicator groups are written back as two CATEGORICAL columns (4 and
     40 categories), as the UCI description defines them. Changing the soil
     type is then one category switch, not two independent bit flips, which is

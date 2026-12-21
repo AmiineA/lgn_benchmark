@@ -1,0 +1,203 @@
+{
+ "generated": "2026-12-21T16:04:44",
+ "generated_by": "figures/export_data.py",
+ "sources": [
+  "results/robustness/study/*__e3t600.json, and the *__e3.json cells with nothing left unsolved at 60 s"
+ ],
+ "limit_s": 600.0,
+ "false_optima_counted_unsolved": 1,
+ "rows": [
+  {
+   "dataset": "adult",
+   "layers": 1,
+   "milp": {
+    "n": 150,
+    "solved_pct": 100.0,
+    "median_time_s": 0.024871232686564326,
+    "median_nodes": 1.0
+   },
+   "omlt_embed": {
+    "n": 150,
+    "solved_pct": 100.0,
+    "median_time_s": 0.396725888364017,
+    "median_nodes": 1.0
+   }
+  },
+  {
+   "dataset": "adult",
+   "layers": 2,
+   "milp": {
+    "n": 150,
+    "solved_pct": 100.0,
+    "median_time_s": 0.0589753498788923,
+    "median_nodes": 1.0
+   },
+   "omlt_embed": {
+    "n": 150,
+    "solved_pct": 100.0,
+    "median_time_s": 2.6465657730586827,
+    "median_nodes": 1.0
+   }
+  },
+  {
+   "dataset": "adult",
+   "layers": 3,
+   "milp": {
+    "n": 150,
+    "solved_pct": 100.0,
+    "median_time_s": 0.09858063085812319,
+    "median_nodes": 1.0
+   },
+   "omlt_embed": {
+    "n": 150,
+    "solved_pct": 99.33333333333333,
+    "median_time_s": 9.155137101000037,
+    "median_nodes": 627.0
+   }
+  },
+  {
+   "dataset": "adult",
+   "layers": 4,
+   "milp": {
+    "n": 150,
+    "solved_pct": 100.0,
+    "median_time_s": 0.24840997252613306,
+    "median_nodes": 1.0
+   },
+   "omlt_embed": {
+    "n": 150,
+    "solved_pct": 98.66666666666667,
+    "median_time_s": 55.802311388542876,
+    "median_nodes": 5103.0
+   }
+  },
+  {
+   "dataset": "adult",
+   "layers": 5,
+   "milp": {
+    "n": 150,
+    "solved_pct": 100.0,
+    "median_time_s": 0.41149221430532634,
+    "median_nodes": 16.5
+   },
+   "omlt_embed": {
+    "n": 150,
+    "solved_pct": 79.33333333333333,
+    "median_time_s": 168.46126170107163,
+    "median_nodes": 10733.0
+   }
+  },
+  {
+   "dataset": "adult",
+   "layers": 6,
+   "milp": {
+    "n": 150,
+    "solved_pct": 100.0,
+    "median_time_s": 0.5130457358900458,
+    "median_nodes": 27.5
+   },
+   "omlt_embed": {
+    "n": 150,
+    "solved_pct": 56.0,
+    "median_time_s": 472.0856959321536,
+    "median_nodes": 19720.5
+   }
+  },
+  {
+   "dataset": "credit_card",
+   "layers": 1,
+   "milp": {
+    "n": 150,
+    "solved_pct": 100.0,
+    "median_time_s": 0.030692242784425616,
+    "median_nodes": 1.0
+   },
+   "omlt_embed": {
+    "n": 150,
+    "solved_pct": 100.0,
+    "median_time_s": 0.4217682462185621,
+    "median_nodes": 1.0
+   }
+  },
+  {
+   "dataset": "credit_card",
+   "layers": 2,
+   "milp": {
+    "n": 150,
+    "solved_pct": 100.0,
+    "median_time_s": 0.11016622046008706,
+    "median_nodes": 1.0
+   },
+   "omlt_embed": {
+    "n": 150,
+    "solved_pct": 100.0,
+    "median_time_s": 5.629713056143373,
+    "median_nodes": 689.5
+   }
+  },
+  {
+   "dataset": "credit_card",
+   "layers": 3,
+   "milp": {
+    "n": 150,
+    "solved_pct": 100.0,
+    "median_time_s": 0.30171598703600466,
+    "median_nodes": 7.0
+   },
+   "omlt_embed": {
+    "n": 150,
+    "solved_pct": 100.0,
+    "median_time_s": 52.626810695044696,
+    "median_nodes": 6023.5
+   }
+  },
+  {
+   "dataset": "credit_card",
+   "layers": 4,
+   "milp": {
+    "n": 150,
+    "solved_pct": 100.0,
+    "median_time_s": 0.5148729488719255,
+    "median_nodes": 32.5
+   },
+   "omlt_embed": {
+    "n": 150,
+    "solved_pct": 87.33333333333333,
+    "median_time_s": 175.9189229765907,
+    "median_nodes": 16548.5
+   }
+  },
+  {
+   "dataset": "credit_card",
+   "layers": 5,
+   "milp": {
+    "n": 150,
+    "solved_pct": 100.0,
+    "median_time_s": 0.6069910689257085,
+    "median_nodes": 33.5
+   },
+   "omlt_embed": {
+    "n": 150,
+    "solved_pct": 64.0,
+    "median_time_s": 184.6375692966394,
+    "median_nodes": 20852.5
+   }
+  },
+  {
+   "dataset": "credit_card",
+   "layers": 6,
+   "milp": {
+    "n": 150,
+    "solved_pct": 100.0,
+    "median_time_s": 0.7765177353285253,
+    "median_nodes": 66.0
+   },
+   "omlt_embed": {
+    "n": 150,
+    "solved_pct": 50.666666666666664,
+    "median_time_s": 591.5620099881198,
+    "median_nodes": 41301.0
+   }
+  }
+ ]
+}

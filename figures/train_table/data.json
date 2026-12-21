@@ -1,0 +1,54 @@
+{
+ "generated": "2026-12-21T15:40:18",
+ "generated_by": "figures/export_data.py",
+ "sources": [
+  "results/robustness/study/adult__{it2000_,}lgn_l5_k256_tau13.3333_seed*__{milp,clearlgn}.json"
+ ],
+ "n_points": 140,
+ "seeds": 3,
+ "models": {
+  "2000": {
+   "accuracy_pct": 81.87580615441311,
+   "affine_pct": 45.05208333333333,
+   "and_pct": 45.02604166666666,
+   "xor_pct": 9.921875,
+   "xor_last_layer_pct": 14.0625,
+   "r_mean": 0.8621428571428572,
+   "milp_median_ms": 130.6070825085044,
+   "clearlgn_median_ms": 63.718582488945685
+  },
+  "20000": {
+   "accuracy_pct": 83.56366316565321,
+   "affine_pct": 34.89583333333333,
+   "and_pct": 47.10937499999999,
+   "xor_pct": 17.994791666666664,
+   "xor_last_layer_pct": 28.776041666666668,
+   "r_mean": 0.9036507936507937,
+   "milp_median_ms": 430.3220328874886,
+   "clearlgn_median_ms": 434.6393847372383
+  }
+ },
+ "slowdown": "median over points of time(20000) / time(2000)",
+ "slowdowns": {
+  "all": {
+   "n": 140,
+   "milp": 2.0007700065649523,
+   "clearlgn": 2.216185410123254
+  },
+  "same": {
+   "n": 21,
+   "milp": 1.3393322297470311,
+   "clearlgn": 1.0717168356466233
+  },
+  "farther": {
+   "n": 75,
+   "milp": 2.997794038494478,
+   "clearlgn": 3.9671967240826365
+  },
+  "closer": {
+   "n": 44,
+   "milp": 1.6317851763268276,
+   "clearlgn": 1.0509072899381922
+  }
+ }
+}

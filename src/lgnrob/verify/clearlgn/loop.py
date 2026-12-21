@@ -1,18 +1,18 @@
 """
-PART 3 -- Algorithm 1, the bound-tightening loop, and the ablation ladder.
+The ClearLGN loop (bound tightening) and the ablation ladder.
 
-The loop is a case analysis on the SOLVER'S OWN VERDICT. Theorem 8
-(thm:sound) places no condition on beta -- it says the reduced model M(beta)
-is feasible if and only if r* <= beta, and returns r* exactly when it is --
-so the budget may be chosen aggressively and the verdict tells us which side
-of r* we landed on. The four branches are therefore genuinely different
+The loop is a case analysis on the SOLVER'S OWN VERDICT. The reduction is
+sound for ANY budget beta: the reduced model M(beta) is (a) feasible if and
+only if r* <= beta, and (b) when it is, its optimum is r* exactly. So the
+budget may be chosen aggressively and the verdict tells us which side of r*
+we landed on. The four branches are therefore genuinely different
 conclusions and are kept genuinely separate:
 
   1. PROVED INFEASIBLE      -> r* = v, witnessed by the incumbent.
-                               Theorem 8(a) gives r* > beta = v - eta, and
-                               the grid (Remark 2) squeezes r* = v.
-  2. SOLVED TO OPTIMALITY    -> r* = opt(M(beta)), with its own solution.
-                               Theorem 8(b). This returns the exact answer
+                               (a) gives r* > beta = v - eta, and the grid
+                               (clearlgn/grid.py) squeezes r* = v.
+  2. SOLVED TO OPTIMALITY    -> r* = opt(M(beta)), with its own solution, by
+                               (b). This returns the exact answer
                                OUTRIGHT, which is why the loop runs at most
                                twice when solves complete -- it is not a
                                slow descent.
@@ -33,22 +33,22 @@ coming back is never trusted as the answer -- the returned radius is always
 recomputed from the WITNESS's own decoded levels, with the solver's
 objective used as a cross-check under tolerance.
 
-The ablation ladder (Section 5)
-===============================
-  1 base       the formulation of Section 3 alone. No attack, no budget, no
-               reduction. This is exactly what milp_lgn.MilpSearch solves.
-  2 + freezing Lemma 5 only: input bits fixed, circuit untouched.
-  3 + fixing   Theorem 8 via the box test.
-  4 + pair test  Corollary 15's exact layer-1 pair set, including the L1
-               double-flip exclusion.
-  5 + loop     Algorithm 1's bound tightening on top of 4.
+The ablation ladder
+===================
+  1 base       the MILP alone. No attack, no budget, no reduction: the plain
+               MILP of lgn_milp.build_milp_model.
+  2 + freezing input freezing only: input bits fixed, circuit untouched.
+  3 + fixing   gate fixing via the box test.
+  4 + pair test  the exact layer-1 pair set, including the L1 double-flip
+               exclusion.
+  5 + loop     the bound-tightening loop on top of 4.
 
 Rungs 2-4 take a budget from the initializer but solve ONCE, at beta = v
-(the incumbent's own distance, which satisfies beta >= r*), so
-Theorem 8(b) applies and the single solve returns r* exactly. Only rung 5
-pushes beta below the incumbent and needs the verdict analysis above.
+(the incumbent's own distance, which satisfies beta >= r*), so (b) applies
+and the single solve returns r* exactly. Only rung 5 pushes beta below the
+incumbent and needs the verdict analysis above.
 
-Dead-gate removal sits slightly outside the ladder. Algorithm 1 performs it
+Dead-gate removal sits slightly outside the ladder. The loop performs it
 unconditionally, before the loop, and it is network-level rather than
 budget-dependent -- but rung 1 must be the untouched baseline, so it enters
 at rung 2 alongside freezing. On this repository's trained architecture it
@@ -63,9 +63,9 @@ from fractions import Fraction
 
 import numpy as np
 
-from lgnrob.config_lgn import CATEGORICAL_SWITCH_COST
+from lgnrob.config import CATEGORICAL_SWITCH_COST
 from lgnrob.verify.gatenet import GateNet
-from lgnrob.verify.lgn_circuit import validate_adversarial_example_lgn
+from lgnrob.verify.witness import validate_adversarial_example_lgn
 from lgnrob.verify.clearlgn import attacks as attacks_mod
 from lgnrob.verify.clearlgn.freezing import (
     INF, is_inf, origin_costs, predicted_freeze_fraction,
@@ -102,14 +102,15 @@ class ClearLgnConfig:
     # unchanged; the attacks, the decision rows and every witness check use it.
     target_class: int = None
     ablation: int = 5
-    time_limit: float = None              # per SOLVE, as in Algorithm 1
+    time_limit: float = None              # per SOLVE, not per point
     seed: int = 0
+    feasibility_tol: float = 1e-9         # Gurobi FeasibilityTol
     cat_switch_cost: float = CATEGORICAL_SWITCH_COST
     initializer: object = None            # name, Initializer, or None = default chain
     initializer_kwargs: dict = field(default_factory=dict)
     # Stop the default chain at the first component returning ANY adversarial
     # point, instead of running every component to tighten beta. Sound either
-    # way (Theorem 3 takes an arbitrary beta); trades a looser beta, hence
+    # way (the reduction is sound for any upper bound beta); trades a looser beta, hence
     # less freezing, against a much cheaper attack.
     initializer_stop_on_found: bool = False
     # Also make random_sampling return its first flipping draw instead of the
@@ -133,7 +134,7 @@ class ClearLgnConfig:
     root_relaxation: bool = False
     max_outer_iterations: int = 10_000
     enumeration_cutoff: object = None     # Fraction; default = 2 * smallest step
-    # Skip the reduction when Lemma 5 predicts it will freeze less than this
+    # Skip the reduction when freezing is predicted to fix less than this
     # fraction of the input bits (see should_reduce). 0 disables the rule and
     # always reduces, which is what the ablation ladder's rungs 2-4 measure.
     #
@@ -285,11 +286,11 @@ class SolveOutcome:
 def _solve_once(ctx, reduction, beta, cfg):
     """
     Build and solve M(beta) once, and classify the result into the four
-    verdicts Algorithm 1 branches on.
+    verdicts the loop branches on.
 
     The budget passed to Gurobi is float(beta) + float(eta)/2, not
     float(beta). Every achievable distance is a multiple of eta
-    (Remark 2), so no achievable point lies strictly between beta and
+    (clearlgn/grid.py), so no achievable point lies strictly between beta and
     beta + eta/2: the half-step admits exactly the same set of points while
     putting a gap of eta/2 between the row and the nearest excluded
     distance, far larger than any float rounding in the objective
@@ -299,7 +300,7 @@ def _solve_once(ctx, reduction, beta, cfg):
     """
     import gurobipy as gp
     from gurobipy import GRB
-    from lgnrob.verify.milp.lgn_milp import build_milp_model, _model_size, _root_relaxation
+    from lgnrob.verify.milp.lgn_milp import build_milp_model, model_size, root_relaxation
 
     t0 = time.perf_counter()
     gm = gp.Model("clearlgn")
@@ -307,7 +308,7 @@ def _solve_once(ctx, reduction, beta, cfg):
     gm.Params.Threads = 1
     gm.Params.Seed = cfg.seed
     gm.Params.IntFeasTol = 1e-9
-    gm.Params.FeasibilityTol = 1e-9
+    gm.Params.FeasibilityTol = cfg.feasibility_tol
     if cfg.time_limit is not None:
         gm.Params.TimeLimit = cfg.time_limit
 
@@ -318,7 +319,7 @@ def _solve_once(ctx, reduction, beta, cfg):
         objective=cfg.objective, cat_switch_cost=cfg.cat_switch_cost,
         reduction=reduction, budget=budget, target_class=cfg.target_class,
     )
-    size = _model_size(gm)
+    size = model_size(gm)
     build_s = time.perf_counter() - t0
 
     # Everything below is MEASUREMENT, not the pipeline: the presolve probe
@@ -330,7 +331,7 @@ def _solve_once(ctx, reduction, beta, cfg):
     presolve = gurobi_presolve_stats(gm) if cfg.measure_gurobi_presolve else {}
     root_bound, root_iters = (None, None)
     if cfg.root_relaxation:
-        root_bound, root_iters = _root_relaxation(gm)
+        root_bound, root_iters = root_relaxation(gm)
     instrumentation_s = time.perf_counter() - t_instr
 
     t1 = time.perf_counter()
@@ -385,7 +386,7 @@ def _solve_once(ctx, reduction, beta, cfg):
 
 
 # ---------------------------------------------------------------------------
-# Algorithm 1
+# The ClearLGN loop
 # ---------------------------------------------------------------------------
 
 def clearlgn_solve(model, in_dim, example_bits, pred_class, n_classes,
@@ -395,10 +396,9 @@ def clearlgn_solve(model, in_dim, example_bits, pred_class, n_classes,
     """
     Exact minimal-distance adversarial search for ONE point, via ClearLGN.
 
-    Returns (verdict_dict, ClearLgnRecord). The verdict dict carries the
-    same core keys as milp_lgn.attack_distance_milp -- "robust", "distance",
-    "lower" -- so a caller can swap backends, plus "r_star" (the EXACT
-    Fraction), "exact", "status" and "branch".
+    Returns (verdict_dict, ClearLgnRecord). The verdict dict carries
+    "robust", "distance" and "lower" (the keys every verifier here reports),
+    plus "r_star" (the EXACT Fraction), "exact", "status" and "branch".
     """
     cfg = cfg or ClearLgnConfig()
     t_start = time.perf_counter()
@@ -515,7 +515,7 @@ def clearlgn_solve(model, in_dim, example_bits, pred_class, n_classes,
             # adversarial point exists at all -- NOT a tightened lower bound.
             assert is_inf(beta) or x_inc is None, (
                 "M(beta) with beta = the incumbent's own distance cannot be "
-                "infeasible: the incumbent is feasible for it (Theorem 8, Step 2)"
+                "infeasible: the incumbent is feasible for it"
             )
             return _finish(record, ctx, cfg, layout, gatenet, static, origin, eta,
                            r_star=INF, witness=None, status="robust",
@@ -534,7 +534,7 @@ def clearlgn_solve(model, in_dim, example_bits, pred_class, n_classes,
                        t_start=t_start, flip_to_class=outcome.flip_to_class,
                        model=model, lower=outcome.dual_bound, upper=upper)
 
-    # -- rung 5: Algorithm 1 ----------------------------------------------
+    # -- rung 5: the loop -------------------------------------------------
     # Timings accumulate ACROSS iterations: the loop may build and solve
     # several models, and reporting only the last one's would understate the
     # cost of exactly the anytime regime the loop exists for.
@@ -560,7 +560,7 @@ def clearlgn_solve(model, in_dim, example_bits, pred_class, n_classes,
         else:
             # Predicted to freeze nothing: solve the baseline model at this
             # budget instead. The budget row still applies -- it is what makes
-            # Theorem 8(a)'s dichotomy available -- so every branch of the loop
+            # the feasible-iff-r*<=beta dichotomy available -- so every branch of the loop
             # behaves exactly as before; only the reduction is skipped.
             reduction = None
 
@@ -582,7 +582,7 @@ def clearlgn_solve(model, in_dim, example_bits, pred_class, n_classes,
                                n_iterations=iterations, reduction=reduction,
                                outcome=outcome, t_start=t_start,
                                flip_to_class=None, model=model)
-            # Theorem 8(a): r* > beta = v - eta. With r*, v both on the eta
+            # Infeasible means r* > beta = v - eta. With r*, v both on the eta
             # grid and r* <= v, this forces r* = v.
             assert on_grid(v, eta), (v, eta)
             return _finish(record, ctx, cfg, layout, gatenet, static, origin, eta,
@@ -630,8 +630,8 @@ def clearlgn_solve(model, in_dim, example_bits, pred_class, n_classes,
 
     raise RuntimeError(
         f"ClearLGN outer loop exceeded max_outer_iterations="
-        f"{cfg.max_outer_iterations}. Theorem 14 bounds it by "
-        f"1 + v_init/eta, so this means an invariant is broken."
+        f"{cfg.max_outer_iterations}. Each iteration lowers v by at least eta, "
+        f"so there are at most 1 + v_init/eta: an invariant is broken."
     )
 
 
@@ -645,14 +645,14 @@ def should_reduce(origin, beta, cfg):
 
     ClearLGN's cost is the attack plus the reduction; its benefit comes from
     freezing, which is what makes certified domains singletons and lets
-    Theorem 8 fire. When nothing freezes, the only gates the reduction can
+    gate fixing fire. When nothing freezes, the only gates the reduction can
     still eliminate are the ones that were structurally degenerate anyway --
     which Gurobi's own presolve finds for free -- so the whole pipeline pays
     full price for an effect it would have had regardless. Measured across
     4200 instances, that is exactly where the end-to-end ratio goes below 1.
 
     And it is knowable in advance, for one comparison per input bit: the
-    predicted freeze fraction (Lemma 5 needs only the budget and the isolated
+    predicted freeze fraction (freezing needs only the budget and the isolated
     costs, both already in hand). beta comes from the attack, which has
     already run. So the decision costs nothing and is made BEFORE the
     reduction, not after.
@@ -762,7 +762,8 @@ def _verify_witness(xp, x0, model, in_dim, numeric_specs, cat_specs, pred_class,
 
 
 def _assert_invariants(cfg, layout, levels0, x_inc, v, eta, gatenet, pred_class):
-    """The loop invariants of Theorem 14's proof, checked at the top of every
+    """The loop invariants (incumbent valid and adversarial, v its distance,
+    v on the eta grid), checked at the top of every
     iteration when debug_asserts is on."""
     if not cfg.debug_asserts:
         return
@@ -779,7 +780,7 @@ def _assert_invariants(cfg, layout, levels0, x_inc, v, eta, gatenet, pred_class)
 
 
 def _assert_monotone(prev, curr):
-    """Remark 12: budgets only ever DECREASE across iterations, and a
+    """Monotonicity: budgets only ever DECREASE across iterations, and a
     reduction certified at beta stays valid at every beta' <= beta -- so
     nothing derived earlier may be discarded. Every bit frozen before must
     still be frozen (to the same value), and every gate eliminated before
@@ -791,7 +792,7 @@ def _assert_monotone(prev, curr):
         assert curr.frozen_bits.get(bit) == val, (
             f"input bit {bit} was frozen to {val} at beta={prev.beta} but is "
             f"{curr.frozen_bits.get(bit)} at the smaller beta={curr.beta} -- "
-            f"reductions must be monotone (Remark 12)"
+            f"reductions must be monotone in beta"
         )
     missing = set(prev.gate_verdict) - set(curr.gate_verdict)
     assert not missing, (
@@ -910,7 +911,7 @@ def _unreduced_size(ctx, cfg):
     columns. Built and thrown away; only requested when
     measure_unreduced_size is set, since it costs a full model build."""
     import gurobipy as gp
-    from lgnrob.verify.milp.lgn_milp import build_milp_model, _model_size
+    from lgnrob.verify.milp.lgn_milp import build_milp_model, model_size
 
     gm = gp.Model("clearlgn_unreduced")
     gm.Params.OutputFlag = 0
@@ -920,6 +921,6 @@ def _unreduced_size(ctx, cfg):
         objective=cfg.objective, cat_switch_cost=cfg.cat_switch_cost,
         reduction=None, budget=None, target_class=cfg.target_class,
     )
-    s = _model_size(gm)
+    s = model_size(gm)
     return (s["n_binary_vars"], s["n_continuous_vars"],
             s["n_constraints"], s["n_nonzeros"])

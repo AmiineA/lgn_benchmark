@@ -23,16 +23,16 @@ already means over ten seeds).
 from __future__ import annotations
 
 import argparse
-import json
 import re
 from pathlib import Path
 
 import numpy as np
 
+from bench_results import (SEEDS, exact, lgn_path, points, ptime, relu_path,
+                           tree_path)
+
 REPO = Path(__file__).resolve().parent.parent
-R = REPO / "results" / "robustness"
 TEX = REPO / "report" / "draft" / "section5.tex"
-SEEDS = range(10)
 TABLES = {"tab:res-adult": "adult", "tab:res-creditcard": "credit_card",
           "tab:res-compas": "compas", "tab:res-germancredit": "german_credit",
           "tab:res-phishing": "phishing"}
@@ -40,20 +40,8 @@ CLEAR_ROWS = {"Adult": "adult", "Credit Card": "credit_card", "COMPAS": "compas"
               "German Credit": "german_credit", "Phishing": "phishing"}
 
 
-def tag(s):
-    return "" if s == 0 else f"__seed{s}"
-
-
-def exact(p):
-    return p.get("exact", p.get("status", "optimal") == "optimal")
-
-
-def ptime(p):
-    return p.get("pipeline_s", p.get("t_total_wall"))
-
-
 def load(path_of):
-    return [json.loads(Path(path_of(s)).read_text())["points"] for s in SEEDS]
+    return [points(path_of(s)) for s in SEEDS]
 
 
 def decimals(x):
@@ -66,8 +54,11 @@ def fmt(x):
 
 
 def fmt_sd(mean, sd):
-    """mean (sd), the sd rounded to the mean's decimals."""
+    """mean (sd), the sd rounded to the mean's decimals, with more decimals
+    where that would print a nonzero sd as 0."""
     d = decimals(mean)
+    while sd > 0 and round(sd, d) == 0:
+        d += 1
     return f"{mean:,.{d}f} ({sd:,.{d}f})"
 
 
@@ -76,32 +67,46 @@ def row_path(ds, name):
     if m:
         fam, rung = m.groups()
         if fam == "LGN":
-            return lambda s: R / "lgn" / f"{ds}__{rung}__clearlgn{tag(s)}.json"
-        return lambda s: R / "relu" / f"{ds}__{rung}__omlt{tag(s)}.json"
+            return lambda s: lgn_path(ds, rung, "clearlgn", s)
+        return lambda s: relu_path(ds, rung, s)
     tree = {"Decision tree": "decision_tree", "Random forest": "random_forest",
             "XGBoost": "xgboost"}[name]
-    return lambda s: R / "trees" / f"{ds}__{tree}{tag(s)}.json"
+    return lambda s: tree_path(ds, tree, s)
 
 
 def model_cells(ds, name):
     seeds = load(row_path(ds, name))
     r = np.array([np.mean([p["distance"] for p in P if exact(p)]) for P in seeds])
     tm = np.array([np.mean([ptime(p) for p in P]) for P in seeds])
+    med = np.array([np.median([ptime(p) for p in P]) for P in seeds])
+    p90 = np.array([np.percentile([ptime(p) for p in P], 90) for P in seeds])
     pooled = np.concatenate([[ptime(p) for p in P] for P in seeds])
     n_to = sum(not exact(p) for P in seeds for p in P)
     n = sum(len(P) for P in seeds)
     return (f"{r.mean():.3f} ({r.std(ddof=1):.3f})", fmt_sd(tm.mean(), tm.std(ddof=1)),
+            fmt_sd(med.mean(), med.std(ddof=1)), fmt_sd(p90.mean(), p90.std(ddof=1)),
             fmt(np.percentile(pooled, 25)), fmt(np.percentile(pooled, 75)), n_to, n)
 
 
+PARTS = ("static_precompute_s", "attack_s", "reduce_s", "build_s", "solve_s")
+
+
+def startup_timed(p) -> bool:
+    """The timer also covered solver start-up: over half a second of the
+    pipeline belongs to none of its steps. Almost always the first point of a
+    run (up to 10 s on a 10 ms circuit); elsewhere the gap is below 0.23 s."""
+    return p["pipeline_s"] - sum(p.get(k) or 0.0 for k in PARTS) > 0.5
+
+
 def clear_cells(ds, rung):
-    M = load(lambda s: R / "lgn" / f"{ds}__{rung}__milp{tag(s)}.json")
-    C = load(lambda s: R / "lgn" / f"{ds}__{rung}__clearlgn{tag(s)}.json")
+    M = load(lambda s: lgn_path(ds, rung, "milp", s))
+    C = load(lambda s: lgn_path(ds, rung, "clearlgn", s))
     rstar, ratio, mmed, cmed = [], [], [], []
     for Pm, Pc in zip(M, C):
         cm = {p["test_index"]: p for p in Pc}
         rstar += [p["distance"] for p in Pm if exact(p)]
-        ratio += [ptime(p) / ptime(cm[p["test_index"]]) for p in Pm]
+        ratio += [ptime(p) / ptime(cm[p["test_index"]]) for p in Pm
+                  if not (startup_timed(p) or startup_timed(cm[p["test_index"]]))]
         mmed.append(1000 * np.median([ptime(p) for p in Pm]))
         cmed.append(1000 * np.median([ptime(p) for p in Pc]))
     mmed, cmed = np.array(mmed), np.array(cmed)
@@ -133,7 +138,7 @@ def main(argv=None) -> int:
                      r"Decision tree|Random forest|XGBoost) & (.*)\\\\$", line)
         if ds and m:
             name, cols = m.group(1), [c.strip() for c in m.group(2).split("&")]
-            r, mean, p25, p75, n_to, n = model_cells(ds, name)
+            r, mean, _, _, p25, p75, n_to, n = model_cells(ds, name)
             if n_to:
                 r, mean = r + "$^\\dagger$", mean + "$^\\dagger$"
                 timeouts[(ds, name)] = (n_to, n)

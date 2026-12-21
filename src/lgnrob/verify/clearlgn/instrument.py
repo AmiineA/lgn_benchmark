@@ -1,14 +1,13 @@
 """
-PART 5 -- per-instance instrumentation.
+Per-instance instrumentation.
 
 The headline diagnostic is the REDUCTION RATIO plotted against beta / r*,
 because it exhibits the mechanism rather than only the outcome: a speedup
 number says the method helped, the ratio curve says why and predicts where
-it will stop helping. `to_row` therefore emits a flat, tidy record with
-`beta_over_rstar` and the ratios already computed, so the plot is a direct
-read of the CSV with no post-processing.
+it will stop helping. The record therefore carries `beta_over_rstar` and
+the ratios already computed.
 
-Timings are kept STRICTLY separate, per Section 4.8:
+Timings are kept STRICTLY separate:
   static_precompute_s -- network-level (cone/supp, dead gates), AMORTIZABLE
                          across instances, reported but never folded into
                          the per-instance total;
@@ -26,10 +25,7 @@ itself; without this column, ClearLGN's reduction and Gurobi's would be
 indistinguishable in the results.
 """
 
-import csv
-import json
-import os
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field
 
 
 @dataclass
@@ -70,7 +66,7 @@ class ClearLgnRecord:
     initializer_n_evaluated: int = None
     initializer_lower_bound: float = None
 
-    # The skip rule (loop.should_reduce): what Lemma 5 predicted BEFORE the
+    # The skip rule (loop.should_reduce): what freezing predicted BEFORE the
     # reduction ran, and whether the reduction was skipped as a result.
     predicted_freeze_fraction: float = None
     reduction_skipped: bool = None
@@ -147,13 +143,6 @@ class ClearLgnRecord:
     pipeline_s: float = None
     total_s: float = None
 
-    def to_row(self):
-        """Flat dict for CSV: nested fields JSON-encoded so the file stays
-        one row per instance."""
-        d = asdict(self)
-        d["per_layer"] = json.dumps(d["per_layer"])
-        return d
-
 
 def gurobi_presolve_stats(model):
     """
@@ -163,8 +152,7 @@ def gurobi_presolve_stats(model):
     the point of the column is to make that visible rather than to net it
     out.
 
-    Returns Nones if presolve cannot run (e.g. a license ceiling), which is
-    the same treatment milp_lgn gives a license-limited solve.
+    Returns Nones if presolve cannot run (e.g. a license ceiling).
     """
     try:
         model.update()
@@ -192,33 +180,3 @@ def gurobi_presolve_stats(model):
             "gurobi_presolve_n_nonzeros": None,
         }
 
-
-def write_json(path, records, extra=None, per_sample=True):
-    """
-    The run's JSON. `per_sample=False` writes the run-level summary only.
-
-    The per-sample half duplicates the CSV exactly (same fields, one row per
-    record) and is several times its size once `per_layer` is expanded, so a
-    run that emits both is storing the same evidence twice. The CSV is the
-    per-instance record -- it is what scripts/clearlgn_regime_map.py reads --
-    and the summary JSON carries what the CSV has no room for: the
-    checkpoint, eta, the network shape, the dead-gate count, and the run's
-    configuration.
-    """
-    payload = dict(extra or {})
-    if per_sample:
-        payload["per_sample"] = [asdict(r) for r in records]
-    os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
-    with open(path, "w") as fh:
-        json.dump(payload, fh, indent=2)
-
-
-def write_csv(path, records):
-    if not records:
-        return
-    rows = [r.to_row() for r in records]
-    os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
-    with open(path, "w", newline="") as fh:
-        writer = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
-        writer.writeheader()
-        writer.writerows(rows)

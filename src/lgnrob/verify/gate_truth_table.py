@@ -1,14 +1,13 @@
 """
 The 16 two-input Boolean operators as TRUTH TABLES, plus the gate-reduction
-classification of the paper's Theorem 8 (thm:fix).
+classification ClearLGN uses to fix gates.
 
 Single source of truth for "what does difflogic op id `o` compute", shared by
-robustness/gatenet.py (the numpy forward pass) and
-robustness/clearlgn/reduce.py (gate fixing and contraction). The existing
-z3 encoding (robustness/lgn_circuit._gate_expr) and Gurobi linearization
-(robustness/milp_lgn._EQ_OPS/_PRIM_OPS) remain the authorities for their own
-backends; tests/test_clearlgn_truth_table.py pins THIS table against
-_gate_expr for all 16 x 4 entries, so the three can never drift.
+verify/gatenet.py (the numpy forward pass) and
+verify/clearlgn/reduce.py (gate fixing and contraction). The Gurobi linearization
+(lgn_milp._EQ_OPS/_PRIM_OPS) remains the authority for its own
+backend; tests/test_clearlgn_units.py pins THIS table against
+difflogic's bin_op for all 16 x 4 entries.
 
 The mapping is the identity on the truth table read MSB-first, which is
 exactly difflogic's own bin_op ordering:
@@ -34,8 +33,8 @@ exactly difflogic's own bin_op ordering:
   15     1       1       1       1      TRUE
 
 Gate reduction is deliberately implemented ONCE, as a scan over this table
-(classify_gate below) -- never as 16 hand-written special cases. Theorem 8's
-familiar corollaries ("an AND with one input certified 1 is a wire", "an AND
+(classify_gate below) -- never as 16 hand-written special cases. The
+familiar special cases ("an AND with one input certified 1 is a wire", "an AND
 with one input certified 0 is the constant 0") fall out of the scan without
 being enumerated.
 """
@@ -48,15 +47,7 @@ OP_TABLE = tuple(
     for op_id in range(16)
 )
 
-OP_NAMES = (
-    "FALSE", "AND", "A_AND_NOT_B", "A", "NOT_A_AND_B", "B", "XOR", "OR",
-    "NOR", "XNOR", "NOT_B", "A_OR_NOT_B", "NOT_A", "NOT_A_OR_B", "NAND", "TRUE",
-)
-
 # All four corners of {0,1}^2, in the OP_TABLE index order (2*a + b).
-ALL_PAIRS = ((0, 0), (0, 1), (1, 0), (1, 1))
-
-
 def apply_op(op_id, a, b):
     """op_id applied to two bits. Scalar path (tests, tiny circuits)."""
     return OP_TABLE[op_id][2 * a + b]
@@ -70,7 +61,7 @@ def apply_op_vec(op_ids, a, b):
 
 
 # ---------------------------------------------------------------------------
-# Theorem 8 (thm:fix): gate reduction from the surviving pair set P_g.
+# Gate reduction from the surviving pair set P_g.
 # ---------------------------------------------------------------------------
 
 # Verdict kinds returned by classify_gate.
@@ -84,20 +75,20 @@ SURVIVES = "survives"  # payload: None
 
 def classify_gate(op_id, pairs):
     """
-    Theorem 8 applied to a gate with operator `op_id` and surviving pair set
+    Gate reduction applied to a gate with operator `op_id` and surviving pair set
     `pairs` (an iterable of (alpha, alpha') corners not certified infeasible).
 
     Returns (kind, payload):
       (CONST, c)        -- op_g(P_g) = {c}: the gate is a constant, deletable,
                            its value folded into the downstream score constant
-                           (Theorem 8(a)).
+                           (a constant).
       (WIRE_A, None)    -- op_g(alpha, alpha') == alpha on all of P_g: the gate
-                           is a wire to a, contractible (Theorem 8(b)).
+                           is a wire to a, contractible.
       (INV_A, None)     -- ... == 1 - alpha: an inverter of a.
       (WIRE_B, None) / (INV_B, None) -- the same two tests against b.
       (SURVIVES, None)  -- none of the above; the gate is emitted unchanged.
 
-    The checks are applied in the order of Theorem 8's own statement:
+    The checks are applied in a fixed order:
     constant FIRST, then a, then b. Order matters -- when a predecessor is
     certified constant, both the constant and the wire test can fire, and the
     constant is strictly stronger (it removes a variable rather than aliasing
@@ -132,7 +123,7 @@ def classify_gate(op_id, pairs):
 def image(op_id, pairs):
     """op_g(P_g) -- the set of values the gate can take on the surviving
     pairs. This is exactly the certified domain of the gate's output, and is
-    what Proposition 12 (prop:arity) says is the best possible: no
+    the best possible from pair information: no
     information about three or more gates in the previous layer can shrink
     it further, because the gate is a function of the pair alone."""
     table = OP_TABLE[op_id]
@@ -140,11 +131,11 @@ def image(op_id, pairs):
 
 
 # ---------------------------------------------------------------------------
-# Bitmask tables: Theorem 8 as a single array lookup.
+# Bitmask tables: gate reduction as a single array lookup.
 #
-# classify_gate above is the readable statement of Theorem 8, but it costs
+# classify_gate above is the readable statement of gate reduction, but it costs
 # ~2 us per gate in frozensets, sorted() and all()-over-generators -- and the
-# theorem is four table lookups. So the same function is PRECOMPUTED here
+# rule itself is four table lookups. So the same function is PRECOMPUTED here
 # over every possible input, giving a 16 x 16 array indexed by
 # (op_id, pair mask), which the vectorized reducer gathers from.
 #
@@ -155,7 +146,7 @@ def image(op_id, pairs):
 #                  survives. The full square is 0b1111.
 #
 # The tables are built BY CALLING classify_gate and image, so the fast path
-# and the readable path cannot drift apart: a change to Theorem 8's statement
+# and the readable path cannot drift apart: a change to the classification
 # regenerates both.
 # ---------------------------------------------------------------------------
 

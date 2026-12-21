@@ -5,7 +5,7 @@ study shares.
 SOURCE. The CSVs under `raw/` are taken verbatim from Parmentier & Vidal's
 OCEAN repository (https://github.com/vidalt/OCEAN, tag v1.0.1, `datasets/`),
 the artifact accompanying "Optimal Counterfactual Explanations in Tree
-Ensembles" (ICML 2021). They are vendored rather than downloaded so a
+Ensembles" (2021). They are vendored rather than downloaded so a
 checkout reproduces the paper without network access, and because the files
 are the experiment: re-deriving them from the raw UCI sources would silently
 change the preprocessing this study inherits.
@@ -61,14 +61,13 @@ import pandas as pd
 
 RAW_DIR = Path(__file__).resolve().parent / "raw"
 
-# The eight OCEAN datasets, then the additions of this study, each chosen for
-# a property the others lack. covtype (UCI Covertype, class 2 vs rest, built
+# Seven of OCEAN's eight datasets (all but Students), then two additions,
+# each chosen for a property the others lack. covtype (UCI Covertype, class 2 vs rest, built
 # by scripts/build_covtype_csv.py): 581k rows and a 40-category feature. url
 # (Hannousse & Yahiouche phishing URLs, built by scripts/build_url_csv.py):
 # 62 features, the most of any dataset, mostly heavy-tailed counts.
 DATASETS = ("adult", "credit_card", "compas", "german_credit", "phishing",
             "spambase", "online_news", "covtype", "url")
-
 
 
 def seed_tag(seed: int) -> str:
@@ -77,12 +76,6 @@ def seed_tag(seed: int) -> str:
     names, "__seed<s>" otherwise."""
     return "" if seed == 0 else f"__seed{seed}"
 
-
-# Online News and Spambase were once excluded on estimated widths of ~389 and
-# ~513 bits. Measured after quantile deduplication they are 343 and 149
-# (Spambase's word frequencies are mostly zero, so most bins collapse), and
-# both were readmitted on 2026-10-28.
-EXCLUDED: dict[str, str] = {}
 
 TYPE_CODES = {"N": "numeric", "D": "discrete", "C": "categorical", "B": "binary"}
 TARGET_COLUMN = "Class"
@@ -111,8 +104,6 @@ class FeatureSpec:
 
 
 def raw_path(dataset: str) -> Path:
-    if dataset in EXCLUDED:
-        raise ValueError(f"{dataset} is excluded from this study: {EXCLUDED[dataset]}")
     if dataset not in DATASETS:
         raise ValueError(f"unknown dataset {dataset!r}; expected one of {DATASETS}")
     return RAW_DIR / f"{dataset}.csv"
@@ -140,8 +131,8 @@ def read_raw(dataset: str):
 
     # Categorical AND binary columns may hold STRING labels: the
     # MACE-processed files (adult, credit_card, compas) are fully numeric, but
-    # german_credit has 'male'/'female' and students has 'yes'/'no', 'GP'/'MS',
-    # 'GT3'/'LE3'. Both kinds are mapped to indices through a SORTED
+    # german_credit has 'male'/'female'. Both kinds are mapped to indices
+    # through a SORTED
     # vocabulary rather than order-of-appearance, so the mapping depends only
     # on the file's contents and not on its row order -- a reordered CSV must
     # not silently permute the one-hot columns or flip a binary feature's
@@ -197,19 +188,6 @@ def fit_bin_edges(X_train: np.ndarray, n_bins: int):
         e = np.unique(np.quantile(X_train[:, j], qs))
         edges.append(e.astype(np.float64))
     return edges
-
-
-def bin_indices(X: np.ndarray, edges) -> np.ndarray:
-    """Bucket index per value: `searchsorted(edges, x, side="right")`.
-
-    Values below every edge land in bucket 0 and values above every edge in
-    bucket len(edges); a test-split value outside the train-split range is
-    therefore clamped into the end buckets rather than creating a new one.
-    """
-    out = np.empty(X.shape, dtype=np.int64)
-    for j in range(X.shape[1]):
-        out[:, j] = np.searchsorted(edges[j], X[:, j], side="right")
-    return out
 
 
 def thermometer_bits(bucket_idx: np.ndarray, n_buckets: int) -> np.ndarray:

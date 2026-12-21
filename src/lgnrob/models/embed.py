@@ -1,5 +1,5 @@
 """
-The ReLU embedding of a hardened LGN (study, Proposition "Embedding").
+The ReLU embedding of a hardened LGN (the exact LGN-to-ReLU translation used in the mechanism study).
 
 Every two-input Boolean gate is an affine function of a, b and a*b, and on
 {0,1}^2 the product is a*b = relu(a + b - 1):
@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from lgnrob.models.relu import relu_forward
 from lgnrob.verify.gate_truth_table import OP_TABLE
 
 
@@ -94,13 +95,6 @@ def lgn_to_relu(gnet):
         coefs.append(np.stack(S_w, axis=1))
         inter.append(np.array(S_c, dtype=np.float64))
     return coefs, inter
-
-
-def relu_forward(coefs, inter, X):
-    a = np.asarray(X, dtype=np.float64)
-    for W, b in zip(coefs[:-1], inter[:-1]):
-        a = np.maximum(a @ W + b, 0.0)
-    return a @ coefs[-1] + inter[-1]
 
 
 def check_embedding(gnet, coefs, inter, X) -> int:

@@ -1,0 +1,487 @@
+{
+ "generated": "2026-12-20T03:24:55",
+ "generated_by": "figures/export_data.py",
+ "sources": [
+  "results/robustness_final/{lgn,relu,trees}/*.json",
+  "results/selected_lgn.json"
+ ],
+ "r": "mean over seeds of the per-seed mean r* over exact points",
+ "time": "mean over seeds of the per-seed median pipeline time (s)",
+ "datasets": {
+  "adult": {
+   "title": "Adult",
+   "models": [
+    {
+     "family": "LGN",
+     "model": "S",
+     "marker": "o",
+     "n_seeds": 10,
+     "r_mean": 0.7811777777777777,
+     "r_std": 0.04741829157463753,
+     "time_s": 0.01988301677047275,
+     "certified": 1.0
+    },
+    {
+     "family": "ReLU",
+     "model": "S",
+     "marker": "o",
+     "n_seeds": 10,
+     "r_mean": 0.6745555555555555,
+     "r_std": 0.08377373340599753,
+     "time_s": 0.0339218457142124,
+     "certified": 1.0
+    },
+    {
+     "family": "LGN",
+     "model": "M",
+     "marker": "o",
+     "n_seeds": 10,
+     "r_mean": 0.6885111111111112,
+     "r_std": 0.033583146207445715,
+     "time_s": 0.02990555570286233,
+     "certified": 1.0
+    },
+    {
+     "family": "ReLU",
+     "model": "M",
+     "marker": "o",
+     "n_seeds": 10,
+     "r_mean": 0.6633666666666667,
+     "r_std": 0.07776432070532048,
+     "time_s": 0.04989888677373529,
+     "certified": 1.0
+    },
+    {
+     "family": "LGN",
+     "model": "L",
+     "marker": "o",
+     "n_seeds": 10,
+     "r_mean": 0.7632,
+     "r_std": 0.04129614017575538,
+     "time_s": 0.06710126411635428,
+     "certified": 1.0
+    },
+    {
+     "family": "ReLU",
+     "model": "L",
+     "marker": "o",
+     "n_seeds": 10,
+     "r_mean": 0.6520888888888889,
+     "r_std": 0.05941797726233935,
+     "time_s": 0.10602754427236505,
+     "certified": 1.0
+    },
+    {
+     "family": "Trees",
+     "model": "DT",
+     "marker": "^",
+     "n_seeds": 10,
+     "r_mean": 0.5820111111111113,
+     "r_std": 0.031799545768943165,
+     "time_s": 0.003936475019145291,
+     "certified": 1.0
+    },
+    {
+     "family": "Trees",
+     "model": "RF",
+     "marker": "s",
+     "n_seeds": 10,
+     "r_mean": 0.8584000000000002,
+     "r_std": 0.052294360471987884,
+     "time_s": 1.6932672172435559,
+     "certified": 1.0
+    },
+    {
+     "family": "Trees",
+     "model": "XGB",
+     "marker": "D",
+     "n_seeds": 10,
+     "r_mean": 0.5983888888888889,
+     "r_std": 0.0365824416119749,
+     "time_s": 1.6007061037016683,
+     "certified": 1.0
+    }
+   ]
+  },
+  "credit_card": {
+   "title": "Credit Card",
+   "models": [
+    {
+     "family": "LGN",
+     "model": "S",
+     "marker": "o",
+     "n_seeds": 10,
+     "r_mean": 0.7264999999999999,
+     "r_std": 0.092541856469938,
+     "time_s": 0.023647353530395775,
+     "certified": 1.0
+    },
+    {
+     "family": "ReLU",
+     "model": "S",
+     "marker": "o",
+     "n_seeds": 10,
+     "r_mean": 0.5654722222222219,
+     "r_std": 0.05783310652106235,
+     "time_s": 0.03621049922076054,
+     "certified": 1.0
+    },
+    {
+     "family": "LGN",
+     "model": "M",
+     "marker": "o",
+     "n_seeds": 10,
+     "r_mean": 0.7321388888888889,
+     "r_std": 0.05274609997999985,
+     "time_s": 0.030906238581519575,
+     "certified": 1.0
+    },
+    {
+     "family": "ReLU",
+     "model": "M",
+     "marker": "o",
+     "n_seeds": 10,
+     "r_mean": 0.5807499999999997,
+     "r_std": 0.10128275774514092,
+     "time_s": 0.05154054096783511,
+     "certified": 1.0
+    },
+    {
+     "family": "LGN",
+     "model": "L",
+     "marker": "o",
+     "n_seeds": 10,
+     "r_mean": 0.8792777777777777,
+     "r_std": 0.059949281261172264,
+     "time_s": 0.04988892434630543,
+     "certified": 1.0
+    },
+    {
+     "family": "ReLU",
+     "model": "L",
+     "marker": "o",
+     "n_seeds": 10,
+     "r_mean": 0.5457499999999997,
+     "r_std": 0.062189013680042926,
+     "time_s": 0.12261123552452773,
+     "certified": 1.0
+    },
+    {
+     "family": "Trees",
+     "model": "DT",
+     "marker": "^",
+     "n_seeds": 10,
+     "r_mean": 0.47330555555555565,
+     "r_std": 0.029083051810398237,
+     "time_s": 0.0025798415023018605,
+     "certified": 1.0
+    },
+    {
+     "family": "Trees",
+     "model": "RF",
+     "marker": "s",
+     "n_seeds": 10,
+     "r_mean": 1.1387777777777779,
+     "r_std": 0.026323408037326534,
+     "time_s": 1.0879373806950752,
+     "certified": 1.0
+    },
+    {
+     "family": "Trees",
+     "model": "XGB",
+     "marker": "D",
+     "n_seeds": 10,
+     "r_mean": 0.37686111111111115,
+     "r_std": 0.018916578288802093,
+     "time_s": 1.4579871133581037,
+     "certified": 1.0
+    }
+   ]
+  },
+  "compas": {
+   "title": "COMPAS",
+   "models": [
+    {
+     "family": "LGN",
+     "model": "S",
+     "marker": "o",
+     "n_seeds": 10,
+     "r_mean": 0.384,
+     "r_std": 0.020715593220304723,
+     "time_s": 0.004974549580947496,
+     "certified": 1.0
+    },
+    {
+     "family": "ReLU",
+     "model": "S",
+     "marker": "o",
+     "n_seeds": 10,
+     "r_mean": 0.4188333333333333,
+     "r_std": 0.026082135222749266,
+     "time_s": 0.015170931001193821,
+     "certified": 1.0
+    },
+    {
+     "family": "LGN",
+     "model": "M",
+     "marker": "o",
+     "n_seeds": 10,
+     "r_mean": 0.3988333333333333,
+     "r_std": 0.0220276201479578,
+     "time_s": 0.007075891594286077,
+     "certified": 1.0
+    },
+    {
+     "family": "ReLU",
+     "model": "M",
+     "marker": "o",
+     "n_seeds": 10,
+     "r_mean": 0.4254999999999999,
+     "r_std": 0.022717399651227252,
+     "time_s": 0.01939783846028149,
+     "certified": 1.0
+    },
+    {
+     "family": "LGN",
+     "model": "L",
+     "marker": "o",
+     "n_seeds": 10,
+     "r_mean": 0.40366666666666673,
+     "r_std": 0.020196564920003157,
+     "time_s": 0.009005518995400053,
+     "certified": 1.0
+    },
+    {
+     "family": "ReLU",
+     "model": "L",
+     "marker": "o",
+     "n_seeds": 10,
+     "r_mean": 0.42699999999999994,
+     "r_std": 0.02119573681803155,
+     "time_s": 0.03178565262351185,
+     "certified": 1.0
+    },
+    {
+     "family": "Trees",
+     "model": "DT",
+     "marker": "^",
+     "n_seeds": 10,
+     "r_mean": 0.39016666666666666,
+     "r_std": 0.017558544049430812,
+     "time_s": 0.0017526371870189906,
+     "certified": 1.0
+    },
+    {
+     "family": "Trees",
+     "model": "RF",
+     "marker": "s",
+     "n_seeds": 10,
+     "r_mean": 0.41966666666666663,
+     "r_std": 0.022632326929023946,
+     "time_s": 0.8640975234098732,
+     "certified": 1.0
+    },
+    {
+     "family": "Trees",
+     "model": "XGB",
+     "marker": "D",
+     "n_seeds": 10,
+     "r_mean": 0.40083333333333326,
+     "r_std": 0.031537259954411055,
+     "time_s": 0.6341995860449969,
+     "certified": 1.0
+    }
+   ]
+  },
+  "german_credit": {
+   "title": "German Credit",
+   "models": [
+    {
+     "family": "LGN",
+     "model": "S",
+     "marker": "o",
+     "n_seeds": 10,
+     "r_mean": 0.6455353168587658,
+     "r_std": 0.10510011986150779,
+     "time_s": 0.023865914533962494,
+     "certified": 1.0
+    },
+    {
+     "family": "ReLU",
+     "model": "S",
+     "marker": "o",
+     "n_seeds": 10,
+     "r_mean": 0.5658689547336142,
+     "r_std": 0.15750831421377873,
+     "time_s": 0.11452035756228725,
+     "certified": 1.0
+    },
+    {
+     "family": "LGN",
+     "model": "M",
+     "marker": "o",
+     "n_seeds": 10,
+     "r_mean": 0.42495297506570634,
+     "r_std": 0.044790184410799815,
+     "time_s": 0.027079865810810587,
+     "certified": 1.0
+    },
+    {
+     "family": "ReLU",
+     "model": "M",
+     "marker": "o",
+     "n_seeds": 10,
+     "r_mean": 0.6947021092919737,
+     "r_std": 0.21028555873389115,
+     "time_s": 0.3298909138859017,
+     "certified": 1.0
+    },
+    {
+     "family": "LGN",
+     "model": "L",
+     "marker": "o",
+     "n_seeds": 10,
+     "r_mean": 0.511661628247342,
+     "r_std": 0.06019867722755183,
+     "time_s": 0.07741772775043501,
+     "certified": 1.0
+    },
+    {
+     "family": "ReLU",
+     "model": "L",
+     "marker": "o",
+     "n_seeds": 10,
+     "r_mean": 0.6325260999925184,
+     "r_std": 0.17260855874718792,
+     "time_s": 21.469796047474667,
+     "certified": 0.827722087429016
+    },
+    {
+     "family": "Trees",
+     "model": "DT",
+     "marker": "^",
+     "n_seeds": 10,
+     "r_mean": 0.3753417002717704,
+     "r_std": 0.04534356540419721,
+     "time_s": 0.0027147288201376796,
+     "certified": 1.0
+    },
+    {
+     "family": "Trees",
+     "model": "RF",
+     "marker": "s",
+     "n_seeds": 10,
+     "r_mean": 0.9266488519162307,
+     "r_std": 0.07805541354333062,
+     "time_s": 7.1732159498962575,
+     "certified": 1.0
+    },
+    {
+     "family": "Trees",
+     "model": "XGB",
+     "marker": "D",
+     "n_seeds": 10,
+     "r_mean": 0.3283042475886641,
+     "r_std": 0.02240523266922392,
+     "time_s": 0.6604980378993787,
+     "certified": 1.0
+    }
+   ]
+  },
+  "phishing": {
+   "title": "Phishing",
+   "models": [
+    {
+     "family": "LGN",
+     "model": "S",
+     "marker": "o",
+     "n_seeds": 10,
+     "r_mean": 0.6265,
+     "r_std": 0.03242703109566178,
+     "time_s": 0.013200173023506068,
+     "certified": 1.0
+    },
+    {
+     "family": "ReLU",
+     "model": "S",
+     "marker": "o",
+     "n_seeds": 10,
+     "r_mean": 0.6953333333333347,
+     "r_std": 0.02293038310050234,
+     "time_s": 0.21589039233513177,
+     "certified": 1.0
+    },
+    {
+     "family": "LGN",
+     "model": "M",
+     "marker": "o",
+     "n_seeds": 10,
+     "r_mean": 0.6845,
+     "r_std": 0.040108263980209544,
+     "time_s": 0.013946971474797464,
+     "certified": 1.0
+    },
+    {
+     "family": "ReLU",
+     "model": "M",
+     "marker": "o",
+     "n_seeds": 10,
+     "r_mean": 0.6958333333333345,
+     "r_std": 0.030754403478743142,
+     "time_s": 0.4727521918830462,
+     "certified": 1.0
+    },
+    {
+     "family": "LGN",
+     "model": "L",
+     "marker": "o",
+     "n_seeds": 10,
+     "r_mean": 0.6816666666666666,
+     "r_std": 0.025398065445916572,
+     "time_s": 0.015552800384466537,
+     "certified": 1.0
+    },
+    {
+     "family": "ReLU",
+     "model": "L",
+     "marker": "o",
+     "n_seeds": 10,
+     "r_mean": 0.4137241203383707,
+     "r_std": 0.02530850668540249,
+     "time_s": 60.57843381005805,
+     "certified": 0.38
+    },
+    {
+     "family": "Trees",
+     "model": "DT",
+     "marker": "^",
+     "n_seeds": 10,
+     "r_mean": 0.5801666666666667,
+     "r_std": 0.03282435485435987,
+     "time_s": 0.004902705889253412,
+     "certified": 1.0
+    },
+    {
+     "family": "Trees",
+     "model": "RF",
+     "marker": "s",
+     "n_seeds": 10,
+     "r_mean": 0.6623333333333334,
+     "r_std": 0.022719437482168727,
+     "time_s": 0.706950239399157,
+     "certified": 1.0
+    },
+    {
+     "family": "Trees",
+     "model": "XGB",
+     "marker": "D",
+     "n_seeds": 10,
+     "r_mean": 0.6395,
+     "r_std": 0.02751037963486367,
+     "time_s": 0.42261238464852796,
+     "certified": 1.0
+    }
+   ]
+  }
+ }
+}

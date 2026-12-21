@@ -6,7 +6,7 @@ LGN. Depth is fixed at l = 5. Width is tied to the encoded input width:
     small = in_dim        mid = 2 * small        large = 3 * mid  ( = 6 * in_dim )
 
 Tying k to in_dim rather than fixing absolute widths is what makes "small" mean
-the same thing on compas (12 bits) and students (79 bits): a network whose
+the same thing on compas (12 bits) and credit_card (62 bits): a network whose
 first layer has roughly one gate per input bit, versus one with six times that.
 Absolute widths would make the same number a wide model on one dataset and a
 starved one on another.
@@ -57,9 +57,8 @@ def _round_up_to_even(k: int) -> int:
     """GroupSum splits its input evenly across C classes and asserts
     `x.shape[-1] % C == 0` at the forward pass -- silently, only when a batch
     actually runs, not at construction. Every dataset here is binary (C=2),
-    so k must be even. Rounding UP (never down) matches lgn_benchmark's own
-    established convention (grid_search/tau_rule_config.py's _k_small) and
-    never SHRINKS a rung below what the rule asked for.
+    so k must be even. Rounding UP never
+    SHRINKS a rung below what the rule asked for.
     """
     return k if k % 2 == 0 else k + 1
 
@@ -113,3 +112,22 @@ def tau_grid(k: int) -> list[float]:
     """
     base = float(tau_base(k))
     return sorted(base * alpha for alpha in ALPHA_GRID)
+
+
+# File names. A trained model is saved as <name>_seed<s>.{pt,json,...}; the
+# name alone (no seed) is its label in the selection and result files.
+
+def lgn_name(l: int, k: int, tau: float, seed: int | None = None) -> str:
+    name = f"lgn_l{l}_k{k}_tau{tau:g}"
+    return name if seed is None else f"{name}_seed{seed}"
+
+
+def relu_models(entry: dict) -> str:
+    """Folder of results/selected_models/ holding the networks of an entry of
+    results/selected_relu.json: "relu_es" (early stopping) where it says so."""
+    return entry.get("models", "relu")
+
+
+def relu_name(arch: str, seed: int | None = None) -> str:
+    name = f"relu_{arch}"
+    return name if seed is None else f"{name}_seed{seed}"

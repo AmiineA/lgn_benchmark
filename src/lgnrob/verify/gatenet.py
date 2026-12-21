@@ -1,28 +1,27 @@
 """
 `GateNet`: a plain, solver-agnostic view of a HARDENED logic gate network --
-the object the paper's Section 2 calls "the network" (layers, two named
+the network the verifiers reason about (layers, two named
 predecessors per gate, an operator id per gate, output groups).
 
 Why this exists
 ===============
-robustness/lgn_circuit.py (z3) and robustness/milp_lgn.py (Gurobi) each walk
-the live `torch.nn.Sequential(Flatten, LogicLayer..., GroupSum)` directly
-while emitting their own constraints. That is fine as long as the circuit
-being encoded IS the trained one, but ClearLGN (robustness/clearlgn/) needs
+A verifier could walk the live `torch.nn.Sequential(Flatten, LogicLayer..., GroupSum)` directly
+while emitting its constraints. That is fine as long as the circuit
+being encoded IS the trained one, but ClearLGN (verify/clearlgn/) needs
 to hand a *reduced* circuit to the same builder, and a torch module cannot
 represent "this gate was contracted into a wire". Extracting the wiring once
 into a frozen dataclass decouples "what the circuit is" from "how it is
 encoded", so exactly one model builder serves both the reduced and the
-unreduced case (robustness/milp_lgn.build_milp_model).
+unreduced case (lgn_milp.build_milp_model).
 
 This module is deliberately dependency-light and imports nothing from
-milp_lgn/clearlgn, so there is no import cycle: milp_lgn imports GateNet,
+lgn_milp/clearlgn, so there is no import cycle: lgn_milp imports GateNet,
 clearlgn imports both.
 
 Node numbering
 ==============
 One flat id space, ordered so that every node's predecessors have STRICTLY
-smaller ids (the layering the paper's Algorithm 1 iterates over):
+smaller ids (the layering ClearLGN iterates over):
 
     0 .. n_inputs-1                      input bits          (layer 0)
     n_inputs + gate_offset(1) .. ...     layer-1 gates       (layer 1)
@@ -37,8 +36,7 @@ the vendored library's invariant, not a re-derivation of one.
 Prediction semantics match the rest of the package: class score = popcount
 of the class's contiguous chunk of the final layer (GroupSum is a plain
 reshape+sum), prediction = argmax with ties broken toward the SMALLER class
-index (np.argmax's own rule, the same one lgn_circuit.flip_constraint and
-milp_lgn._tie_delta encode).
+index (np.argmax's own rule, the same one lgn_milp._tie_delta encodes).
 """
 
 import hashlib
@@ -137,7 +135,7 @@ class GateNet:
         """
         Extracts the hardened circuit from a trained
         Sequential(Flatten, LogicLayer..., GroupSum), using the SAME two
-        pieces of state the z3 and Gurobi encoders read: `selected_inputs`
+        pieces of state difflogic's forward pass uses: `selected_inputs`
         for the wiring and `weights.argmax(-1)` for the hardened operator.
         """
         layer_sizes = []
@@ -173,7 +171,7 @@ class GateNet:
                     )
                     pa, pb = prev_nodes[ia], prev_nodes[ib]
                     node = next_node + g
-                    # Strict layering (Algorithm 1 iterates over layers and
+                    # Strict layering (ClearLGN iterates over layers and
                     # assumes it): both predecessors precede the gate.
                     assert pa < node and pb < node, (pa, pb, node)
                     pred_a.append(pa)
@@ -249,8 +247,7 @@ class GateNet:
 
     def predict(self, X):
         """argmax over class scores with ties broken toward the SMALLER
-        class index -- np.argmax's own rule, matching torch.argmax and
-        lgn_circuit.flip_constraint."""
+        class index -- np.argmax's own rule, matching torch.argmax."""
         return np.argmax(self.class_scores(X), axis=1)
 
     def node_values(self, x):

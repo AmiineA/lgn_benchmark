@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from lgn_grid_config import DATASET_GRIDS as LGN_GRIDS, SEEDS as LGN_SEEDS, combo_dir  # noqa: E402
 from relu_grid_config import DATASET_GRIDS as RELU_GRIDS, SEEDS as RELU_SEEDS          # noqa: E402
+from sizes import lgn_name, relu_name  # noqa: E402
 
 
 def lgn_expected(root: Path):
@@ -36,7 +37,7 @@ def lgn_expected(root: Path):
     for ds, grid in LGN_GRIDS.items():
         for task_id, c in enumerate(grid):
             for seed in LGN_SEEDS:
-                stem = f"lgn_l{c['l']}_k{c['k']}_tau{c['tau']:g}_seed{seed}"
+                stem = lgn_name(c['l'], c['k'], c['tau'], seed)
                 yield ds, task_id, seed, root / combo_dir(c) / ds / f"{stem}.json"
 
 
@@ -44,7 +45,7 @@ def relu_expected(root: Path):
     for ds, grid in RELU_GRIDS.items():
         for task_id, c in enumerate(grid):
             for seed in RELU_SEEDS:
-                yield ds, task_id, seed, root / ds / f"relu_{c['arch']}_seed{seed}.json"
+                yield ds, task_id, seed, root / ds / f"{relu_name(c['arch'], seed)}.json"
 
 
 def main(argv=None) -> int:

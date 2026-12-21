@@ -6,29 +6,83 @@ points**, under the **same distance metric**, and timed under the **same
 convention** — so the numbers in the tables are comparable by construction
 rather than by assertion.
 
-> **Status.** Consolidated from two working repositories (`lgn_benchmark`,
-> `lgn_against_nn`). The LGN side (SAT / MILP / ClearLGN), the ReLU and tree
-> baselines and the OCEAN dataset pipeline are in place.
-
 ---
 
 ## What is measured
 
-Six datasets × nine models × six columns.
+Five tabular datasets × nine models × six columns, plus MNIST (LGN against
+ReLU only).
 
 | | |
 |---|---|
 | **Models** | 3 LGN sizes · 3 ReLU sizes · 3 tree methods (decision tree, random forest, XGBoost) |
-| **Columns** | training time · memory footprint of the saved model · inference time · accuracy · robustness distance (p25/p50/p75) · robustness compute time (p10/p50/p90) |
+| **Columns** | training time · memory footprint of the inference object · inference time · accuracy · robustness distance (p25/p50/p75) · robustness compute time (p10/p50/p90) |
+
+Accuracy, training time, inference time and footprint are measured together:
+`scripts/benchmark_models.py` writes them for the LGN and ReLU models to
+`results/benchmark.json`, and `scripts/train_trees.py` into each tree's record.
+The footprint is `lgnrob.footprint`'s size of the object inference needs,
+checked against the model's own predictions on the whole test split
+(`scripts/memory_footprint.py` measures a single file); `--footprint-only`
+recomputes it for models already benchmarked.
+
+### Inference time
+
+The protocol follows Petersen et al., *Deep Differentiable Logic Gate Networks*
+(NeurIPS 2022): one CPU thread, time per sample, averaged over 10 runs. Each run
+lasts at least 0.5 s and comes after a warm-up (`src/lgnrob/models/cbench.py`).
+One method per family, the same on every dataset:
+
+| Family | Method |
+|---|---|
+| LGN | `lgnrob.models.vector_lgn`: bit-packed C code, 256 samples per operation, including the class decision |
+| ReLU | PyTorch, float32, the test set as one batch |
+| Trees | the library's own `predict` (scikit-learn, XGBoost), the test set as one batch |
+
+Small test sets are repeated up to 8192 rows for the last two. Inputs are ready
+in each method's own format before the clock starts: packed into bits for the
+LGN, float32 for PyTorch. Packing the inputs is therefore not part of the LGN's
+time; `results/benchmark*.json` also holds the times of difflogic's library call,
+which packs inputs and unpacks outputs (`engines`, `compiled_c_bits*`).
+
+The paper does not say what its times include, and its repository has no timing
+script. We timed networks of its exact sizes under each option. On Adult (1280
+gates, 5.1 ns in the paper) the gates alone on packed inputs take 5.3 ns and the
+library call with packing about 90 to 120 ns; on Breast Cancer (640 gates,
+2.8 ns), 1.6 and 45 to 60 ns. So packing is not in its times on these two. The
+times on MONK (18 ns) and of its MNIST ReLU network (14 us) are not reproduced by
+this reading. We add the binary adders, which the paper describes as part of
+inference, since the gates alone give no class. Its ReLU times (635 and 130 ns)
+need large batches: PyTorch takes about 30 us per sample at batch size 1. Its
+baseline script evaluates tabular test sets as one batch, in PyTorch, on one
+thread. These checks ran on a laptop CPU, the paper's on another one at 2.5 GHz.
+
+### Faster LGN inference: 256 samples per operation
+
+PyTorch computes with the CPU's 256-bit vector instructions (AVX2), while
+difflogic's C code works on 64-bit integers. `src/lgnrob/models/vector_lgn.py`
+evaluates an LGN on 256 samples at once and counts the output neurons with
+carry-save adders. It returns exactly the trained model's predictions:
+
+```python
+from lgnrob.models.vector_lgn import VectorLGN
+
+fast = VectorLGN(model)        # a trained difflogic network
+classes = fast.predict(X)      # X: booleans, one row per sample
+fast.source                    # the generated C code
+```
+
+It needs gcc and a CPU with AVX2 (`bits=512` for AVX-512, `bits=64` for neither).
+`scripts/benchmark_vector_lgn.py` times it
+against difflogic's code and PyTorch with the protocol above. Its
+`vector_256` times are the LGN inference times of the paper.
 
 ## Verification methods
 
-The paper presents three ways to certify an LGN's minimal adversarial
-distance, in increasing order of sophistication:
+Exact ways to compute an LGN's minimal adversarial distance:
 
-1. **SAT** (`lgnrob.verify.sat`) — encode the circuit into Z3 and binary-search
-   the achievable-distance grid. `l1.py` sums block costs through an adder
-   tree; `linf.py` maxes them.
+1. **MaxSAT and CP-SAT** (`lgnrob.verify.sat`) — `maxsat.py` (RC2) and
+   `cpsat.py` minimise the distance directly, from the clauses of `encoding.py`.
 2. **MILP** (`lgnrob.verify.milp`) — the mixed-integer program. Gate variables
    are continuous and forced integral by the convex-hull gate constraints, so
    the only true binaries are the input bits.
@@ -46,16 +100,19 @@ specific component.
 
 The **ReLU baseline** (`lgnrob.verify.relu`) is OMLT's `ReluBigMFormulation`
 solved with Gurobi — the big-M encoding of Fischetti & Jo (2018). It is the
-only ReLU method in the study, chosen because it is the one that is
-homogeneous with the LGN MILP: same discrete feasible set, same weighted
-metric, same tie-break rule, same solver, same settings. Three other verifiers
-(α,β-CROWN, MIPVerify.jl, MACE) were integrated and then excluded on stated
-grounds — see [`docs/NON_EQUIVALENCES.md`](docs/NON_EQUIVALENCES.md).
+ReLU method of the benchmark because it is the one that is homogeneous with
+the LGN MILP: same discrete feasible set, same weighted metric, same
+tie-break rule, same solver, same settings. MIPVerify.jl, used as it is
+(continuous inputs, LP-tightened bounds), is a reference in the mechanism
+study (`scripts/audit_study.py`, through `scripts/mipverify_bridge.py`).
+
+MILP, MaxSAT and CP-SAT are compared on the same LGNs, points and clock by
+`scripts/compare_solvers.py` (results in `results/solver_comparison/`).
 
 ## Datasets
 
-Six of the eight benchmark datasets from **OCEAN** (Parmentier & Vidal, *Optimal
-Counterfactual Explanations in Tree Ensembles*, ICML 2021), vendored verbatim
+Five of the eight benchmark datasets from **OCEAN** (Parmentier & Vidal, *Optimal
+Counterfactual Explanations in Tree Ensembles*, 2021), vendored verbatim
 from [github.com/vidalt/OCEAN](https://github.com/vidalt/OCEAN) at tag
 `v1.0.1`.
 
@@ -66,15 +123,13 @@ from [github.com/vidalt/OCEAN](https://github.com/vidalt/OCEAN) at tag
 | CP | COMPAS | 5,278 | 5 | 12 |
 | GC | German Credit | 1,000 | 9 | 48 |
 | PH | Phishing | 11,055 | 30 | 44 |
-| ST | Students Performance | 395 | 30 | 79 |
 
-Online News (~389 encoded bits) and Spambase (~513) are **excluded**: both
-exceed the width the verification side can afford at the larger model sizes,
-and neither adds a modelling regime the other six do not cover.
+MNIST is
+binarized pixel by pixel (`lgnrob.datasets.images`).
 
 The CSVs are self-describing — row 0 declares each feature's type
 (`N`umeric / `D`iscrete / `C`ategorical / `B`inary), row 1 its actionability —
-so one loader serves all six. **Actionability is recorded but never enforced**:
+so one loader serves all of them. **Actionability is recorded but never enforced**:
 this study measures unconstrained minimal adversarial distance, and applying
 OCEAN's action constraints would make these numbers answer a different
 question than the LGN and ReLU numbers beside them.
@@ -96,24 +151,29 @@ Bin edges are fit on the **train split only** and deduplicated, so the
 weight and domain enumeration uses the effective count.
 
 **Distance**: `w_j = 1/(n_buckets_j − 1)` per ordinal feature, 0.5 per
-categorical switch; L1 sums over blocks, L∞ maxes.
+categorical switch; L1 sums over blocks.
 
 ## Layout
 
 ```
 src/lgnrob/
-  datasets/ocean.py       the six OCEAN datasets: read, split, bin, encode
-  datasets/raw/*.csv      vendored OCEAN CSVs (cited, unmodified)
-  models/lgn.py           LGN training and checkpoints
-  models/relu.py          MLP training on the encoded bits
-  models/trees.py         decision tree / random forest / XGBoost
-  verify/sat/             Z3 + binary search over the achievable grid
+  config.py               constants shared by every family
+  datasets/               OCEAN CSVs and MNIST: read, split, bin, encode
+  models/                 LGN checkpoints, ReLU weights and forward pass, tree
+                          fitting and timing, ONNX export, the ReLU embedding of
+                          an LGN, C inference benchmarks
+  footprint.py            memory footprint of a model's inference object
   verify/milp/            the LGN MILP
-  verify/clearlgn/        the certified reduction + initializers
-  verify/relu/            OMLT + Gurobi, the homogeneous ReLU baseline
-  benchmark/              the unified table
-scripts/                  CLIs
-docs/NON_EQUIVALENCES.md  every declared non-homogeneity, with its bias
+  verify/clearlgn/        ClearLGN: the certified reduction and its loop
+  verify/sat/             MaxSAT (RC2) and CP-SAT audits
+  verify/relu/omlt/       OMLT + Gurobi, the ReLU verifier
+  verify/witness.py       check of a counterexample on the trained network
+  verify/tree_leafbox.py  exact decision-tree counterfactuals
+scripts/                  CLIs (training, selection, robustness runs, footprint);
+                          audit_common.py, sizes.py and bench_results.py are the
+                          helpers they share
+figures/                  every report figure: data.json + plot.py
+docs/TREES.md             how the tree baselines are trained and verified
 ```
 
 ## Citing

@@ -22,6 +22,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "scripts"))
 
 import study_config as cfg  # noqa: E402
+from sizes import lgn_name, relu_name  # noqa: E402
 
 
 def out_dir(family: str, c: dict) -> Path:
@@ -32,8 +33,8 @@ def out_dir(family: str, c: dict) -> Path:
 
 def stem(family: str, c: dict) -> tuple[str, str]:
     if family == "relu":
-        return f"relu_{c['arch']}_seed{c['seed']}", ".joblib"
-    return f"lgn_l{c['l']}_k{c['k']}_tau{c['tau']:g}_seed{c['seed']}", ".pt"
+        return relu_name(c['arch'], c['seed']), ".joblib"
+    return lgn_name(c['l'], c['k'], c['tau'], c['seed']), ".pt"
 
 
 def command(family: str, c: dict) -> list[str]:

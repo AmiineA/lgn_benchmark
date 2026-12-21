@@ -14,11 +14,9 @@ twice shares almost nothing by chance. So the sample is drawn ONCE, from the
 INTERSECTION of every model's correctly-classified set, and every model attacks
 exactly those rows.
 
-This is `lgn_benchmark`'s own `intersect_correctly_classified` reasoning,
-applied across families rather than across LGN sizes only: the intersection
-here is over all six models of a dataset (3 LGN rungs + 3 ReLU rungs). Tree
-models do not exist yet; when they do they replay this same list and record the
-rows they misclassify as skipped, rather than the list being redrawn -- a
+The intersection is taken across families, not across LGN sizes only: it
+is over the six networks of a dataset (3 LGN rungs + 3 ReLU rungs). The
+trees, trained later, attack this same list rather than a redrawn one: a
 redraw would invalidate every LGN and ReLU number already computed.
 
 ONE SET PER SEED. Every seed has its own train/test split, so a test-set
@@ -46,15 +44,16 @@ from lgnrob.datasets.loaders import load_encoded  # noqa: E402
 from lgnrob.datasets.ocean import DATASETS, seed_tag  # noqa: E402
 from lgnrob.models import inference_artifact as IA  # noqa: E402
 from lgnrob.models.lgn import load_lgn_checkpoint  # noqa: E402
+from lgnrob.models.relu import load_relu_npz, relu_classes, relu_forward  # noqa: E402
+from sizes import RUNGS, lgn_name, relu_models, relu_name  # noqa: E402
 
-RUNGS = ("small", "mid", "large")
 SEL_ROOT = REPO / "results" / "selected_models"
 OUT = REPO / "results" / "instances"
 
 
 def _lgn_correct(dataset: str, rung: str, cfg: dict, X: np.ndarray,
                  y: np.ndarray, seed: int) -> np.ndarray:
-    stem = f"lgn_l{cfg['l']}_k{cfg['k']}_tau{cfg['tau']:g}_seed{seed}"
+    stem = lgn_name(cfg['l'], cfg['k'], cfg['tau'], seed)
     ckpt = SEL_ROOT / "lgn" / rung / dataset / f"{stem}.pt"
     model, _ = load_lgn_checkpoint(ckpt, device="cpu")
     model.eval()
@@ -65,17 +64,11 @@ def _lgn_correct(dataset: str, rung: str, cfg: dict, X: np.ndarray,
     return pred == y
 
 
-def _relu_correct(dataset: str, rung: str, arch: str, X: np.ndarray,
+def _relu_correct(dataset: str, rung: str, cfg: dict, X: np.ndarray,
                   y: np.ndarray, seed: int) -> np.ndarray:
-    npz = SEL_ROOT / "relu" / rung / dataset / f"relu_{arch}_seed{seed}_weights.npz"
-    with np.load(npz) as z:
-        n = sum(1 for k in z.files if k.startswith("W"))
-        coefs = [z[f"W{i}"] for i in range(n)]
-        inter = [z[f"b{i}"] for i in range(n)]
-    a = np.ascontiguousarray(X, dtype=np.float64)
-    for W, b in zip(coefs[:-1], inter[:-1]):
-        a = np.maximum(a @ W + b, 0.0)
-    pred = ((a @ coefs[-1] + inter[-1]).ravel() > 0).astype(np.int64)
+    npz = (SEL_ROOT / relu_models(cfg) / rung / dataset
+           / f"{relu_name(cfg['arch'], seed)}_weights.npz")
+    pred = relu_classes(relu_forward(*load_relu_npz(npz), X))
     return pred == y
 
 
@@ -95,7 +88,7 @@ def build(dataset: str, n: int, sample_seed: int, model_seed: int,
         mask &= c
     for rung in (r for r in RUNGS if r in sel["relu"][dataset]):
         e = sel["relu"][dataset][rung]
-        c = _relu_correct(dataset, rung, e["arch"], X, y, model_seed)
+        c = _relu_correct(dataset, rung, e, X, y, model_seed)
         per_model[f"relu_{rung}"] = int(c.sum())
         mask &= c
 

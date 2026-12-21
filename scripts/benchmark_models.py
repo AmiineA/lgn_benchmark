@@ -2,10 +2,24 @@
 """
 The benchmark table: accuracy, training time, inference time and memory
 footprint for the 6 selected models (3 LGN rungs + 3 ReLU rungs) per dataset.
+The trees' counterpart is scripts/train_trees.py.
 
     python scripts/benchmark_models.py                  # every dataset
     python scripts/benchmark_models.py --dataset compas
     python scripts/benchmark_models.py --table          # re-render, no re-measure
+    python scripts/benchmark_models.py --footprint-only # refill the footprint of
+                                                        # an existing results file
+    python scripts/benchmark_models.py --mnist          # the MNIST benchmark models
+                                                        # -> results/benchmark_mnist.json
+
+MNIST. The models are the ten-seed MNIST benchmark of the robustness study
+(results/instances/mnist_bench.json names their sizes and the LGN tau, the
+files are under results/study_models/). MNIST has one fixed split, so every
+seed sees the same test set. With ten classes the LGN's C benchmark uses
+difflogic's `full_gs` variant (class counts, no argmax) instead of
+`packed_cmp`, which is two-class only, and the ReLU kernel takes the argmax
+over its ten logits; ten comparisons per sample are negligible next to either
+forward pass.
 
 BEST OF EACH FAMILY. Every engine that can run the trained model is timed, and
 the fastest one is reported. The question the table answers is "how fast is this
@@ -30,29 +44,26 @@ as well as architectures. The per-engine numbers are all kept in the json so the
 report can say which comparison it is making.
 
 TIMING. Warm-ups discarded, then REPEATS measured passes, and the MEDIAN is the
-headline (min/MAD/max also recorded). Median rather than minimum is a deliberate
-divergence from lgn_benchmark, which reports minima -- so numbers here are NOT
-directly comparable with numbers published from that repo, and the report must
-not mix them. CUDA engines synchronise inside the timed region, or they would
+headline (min/MAD/max also recorded). CUDA engines synchronise inside the timed region, or they would
 measure kernel launch rather than execution. Compile time is recorded but
 excluded from inference: it is a one-off deployment cost.
 
-SMALL TEST SPLITS ARE TILED. students has 79 test rows and german_credit 200,
-where a single pass measures call overhead rather than throughput -- LGN reads
-3.5x its steady-state cost there, ReLU only 1.2x, which would flatter ReLU for
-no reason but split size. Inference is timed on the test split repeated up to
+SMALL TEST SPLITS ARE TILED. german_credit has 200 test rows (Students, since
+dropped, had 79), where a single pass measures call overhead rather than
+throughput -- on Students the LGN read 3.5x its steady-state cost, the ReLU
+only 1.2x, which would flatter ReLU for no reason but split size. Inference is timed on the test split repeated up to
 >= BENCH_MIN_SAMPLES rows and divided by that count. This is sound because both
 paths are data-independent in control flow: the compiled LGN is branch-free
 bitwise ops and the ReLU pass is a dense matmul, so a repeated row costs exactly
 what a distinct one does. Accuracy is always computed on the TRUE split, and the
 untiled timing is recorded alongside.
 
-MEMORY FOOTPRINT is the size of the model in a form that can actually run
-inference -- see lgnrob.models.inference_artifact. Neither training checkpoint
-qualifies: an LGN .pt holds [k,16] float32 soft gate mixtures that exist only
-for backprop, and a ReLU .joblib pickles optimiser state and loss curves. Both
-families are exported to the arrays a forward pass touches, and the export is
-rejected unless it reproduces every prediction exactly.
+MEMORY FOOTPRINT is lgnrob.footprint's, measured by
+scripts/memory_footprint.py: the pickled size of a compact inference object
+that keeps every field prediction reads, each stored by its type. The object
+is rejected unless it reproduces the model's prediction on the whole test set.
+A size does not depend on the machine, so --footprint-only can add it to a
+results file timed elsewhere without touching the timings.
 """
 
 from __future__ import annotations
@@ -62,15 +73,14 @@ import os
 # Before numpy/torch import: BLAS reads these once at library init. Unpinned,
 # numpy would use every core for the ReLU matmul while the compiled LGN kernel
 # stays single-threaded, and the comparison would measure core count.
-# lgn_benchmark achieves the same thing per call (nthread=1, n_jobs=1); the
-# numpy path has no such argument, so it must be done through the environment.
+# numpy has no per-call argument for this (as nthread=1 or n_jobs=1 elsewhere),
+# so it must be done through the environment.
 for _v in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS",
            "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
     os.environ.setdefault(_v, "1")
 
 import argparse  # noqa: E402
 import json  # noqa: E402
-import math  # noqa: E402
 import statistics  # noqa: E402
 import subprocess  # noqa: E402
 import sys  # noqa: E402
@@ -81,15 +91,31 @@ from pathlib import Path  # noqa: E402
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
 
+torch.set_num_threads(1)
+
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "scripts"))
 
-from lgnrob.datasets.loaders import load_for_lgn, load_for_relu  # noqa: E402
-from lgnrob.models import inference_artifact as IA  # noqa: E402
+from lgnrob.datasets.loaders import load_encoded, load_for_lgn, load_for_relu  # noqa: E402
+from lgnrob.datasets.ocean import DATASETS  # noqa: E402
+from lgnrob.models import cbench, inference_artifact as IA  # noqa: E402
 from lgnrob.models.lgn import build_lgn, load_lgn_checkpoint  # noqa: E402
+from lgnrob.models.relu import load_relu_npz, relu_classes, relu_forward  # noqa: E402
+from memory_footprint import measure  # noqa: E402
+from sizes import RUNGS, lgn_name, relu_models, relu_name  # noqa: E402
 
-RUNGS = ("small", "mid", "large")
 SEL_ROOT = REPO / "results" / "selected_models"
+STUDY_ROOT = REPO / "results" / "study_models"          # the MNIST models
+MNIST_BENCH = REPO / "results" / "instances" / "mnist_bench.json"
+MNIST_LGN_DEPTH = 6
+
+
+def mnist_selection() -> dict:
+    """The MNIST benchmark sizes, in the shape of results/selected_<family>.json."""
+    b = json.loads(MNIST_BENCH.read_text())
+    return {"lgn": {"mnist": {r: {"k": b["lgn_k"][r], "l": MNIST_LGN_DEPTH,
+                                  "tau": b["lgn_tau"][r]} for r in RUNGS}},
+            "relu": {"mnist": {r: {"arch": b["relu_arch"][r]} for r in RUNGS}}}
 
 WARMUPS = 3
 REPEATS = 20
@@ -102,9 +128,9 @@ MIN_REPEATS = 5
 # MIN_REPEATS, and the count actually used is recorded per engine.
 ENGINE_BUDGET_S = 1.5
 
-# Chosen from the measured convergence curve, not picked round -- rerun
-# scripts/probe_batch_convergence.py to reproduce it. Per-sample cost is
-# overhead-dominated below ~2048 rows (students/LGN reads 68.8 ns at 128 rows
+# Chosen from a measured convergence curve (on Students, a dataset since
+# dropped), not picked round. Per-sample cost is
+# overhead-dominated below ~2048 rows (the LGN read 68.8 ns at 128 rows
 # against 28.9 at 2048) and has plateaued by 8192. Going FURTHER is not free
 # and not neutral: at 65536 rows the ReLU activations stop fitting in cache and
 # its per-sample cost climbs 28 -> 37 ns while the LGN, whose working set is
@@ -134,9 +160,18 @@ CUDA = torch.cuda.is_available()
 # The flag rides on the compiler NAME because difflogic's compile_benchmark
 # exposes only -O{level}; a wrapper is the only way to hand BOTH families
 # identical flags, and unequal flags would be a real thumb on the scale.
-CBENCH_REPEATS = 200_000
 CBENCH_ISA = ("-mavx2", "-mfma")
 CBENCH_CC = "gcc"
+
+
+def compiler(flags: str = "-march=native") -> str:
+    """A gcc that always adds `flags`. Both families go through the same wrapper,
+    so their flags cannot drift apart; it lives in a fresh temporary directory,
+    so concurrent runs with other flags do not overwrite it."""
+    wrap = Path(tempfile.mkdtemp(prefix="cc-bench-")) / "cc-bench"
+    wrap.write_text(f'#!/bin/bash\nexec gcc {flags} "$@"\n')
+    wrap.chmod(0o755)
+    return str(wrap)
 
 
 def _cpu_model() -> str:
@@ -203,7 +238,10 @@ def _sync():
 # so it carries packing and host/device transfer.
 # ---------------------------------------------------------------------------
 
-def lgn_engines(ckpt_path: Path, Xtest_bool: np.ndarray, Xbench_bool: np.ndarray):
+def lgn_engines(ckpt_path: Path, Xtest_bool: np.ndarray, Xbench_bool: np.ndarray,
+                compiled: bool = True):
+    """compiled=False leaves out the C engines, one gcc -O3 run per word width:
+    several minutes each for the 48 000-gate MNIST model."""
     from difflogic import CompiledLogicNet, PackBitsTensor
 
     ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
@@ -219,7 +257,7 @@ def lgn_engines(ckpt_path: Path, Xtest_bool: np.ndarray, Xbench_bool: np.ndarray
     n_bench = len(Xbench_bool)
 
     # --- compiled C, one entry per word width ---
-    for nb in COMPILED_NUM_BITS:
+    for nb in COMPILED_NUM_BITS if compiled else ():
         if n_bench % nb:
             continue
         t0 = time.perf_counter()
@@ -304,7 +342,6 @@ def lgn_engines(ckpt_path: Path, Xtest_bool: np.ndarray, Xbench_bool: np.ndarray
     # Minimal inference artifact (also the numpy reference evaluator).
     arrays = IA.lgn_inference_arrays(model)
     IA.verify_lgn(model, arrays, Xtest_bool)
-    extra["footprint_bytes"] = IA.array_bytes(arrays)
     extra["n_gates"] = meta["k"] * meta["l"]
 
     def _raw_np(arrays=arrays, Xbench_bool=Xbench_bool):
@@ -315,28 +352,27 @@ def lgn_engines(ckpt_path: Path, Xtest_bool: np.ndarray, Xbench_bool: np.ndarray
 
 
 def relu_engines(npz_path: Path, Xtest: np.ndarray, Xbench: np.ndarray):
-    with np.load(npz_path) as z:
-        nL = sum(1 for k in z.files if k.startswith("W"))
-        coefs = [z[f"W{i}"] for i in range(nL)]
-        inter = [z[f"b{i}"] for i in range(nL)]
+    from lgnrob.models.relu_cbench import flush_subnormals
+
+    coefs, inter = load_relu_npz(npz_path)
+    ref = relu_classes(relu_forward(coefs, inter, Xtest))
 
     def fwd(A, W, B):
+        """The timed forward pass: unlike relu_forward it keeps A's dtype."""
         for w, b in zip(W[:-1], B[:-1]):
             A = np.maximum(A @ w + b, 0.0)
         return (A @ W[-1] + B[-1]).ravel()
 
-    ref = (fwd(np.asarray(Xtest, np.float64), coefs, inter) > 0).astype(np.int64)
-
     engines, extra = {}, {}
     for name, dt in (("numpy_f64", np.float64), ("numpy_f32", np.float32)):
-        W = [np.ascontiguousarray(c, dt) for c in coefs]
-        B = [np.ascontiguousarray(b, dt) for b in inter]
+        W = [flush_subnormals(c, dt) for c in coefs]
+        B = [flush_subnormals(b, dt) for b in inter]
         Xb = np.ascontiguousarray(Xbench, dt)
         engines[name] = (lambda W=W, B=B, Xb=Xb: fwd(Xb, W, B),
                          lambda W=W, B=B, Xb=Xb: (fwd(Xb, W, B) > 0).astype(np.int64))
 
-    tW = [torch.tensor(np.ascontiguousarray(c, np.float32)) for c in coefs]
-    tB = [torch.tensor(np.ascontiguousarray(b, np.float32)) for b in inter]
+    tW = [torch.tensor(flush_subnormals(c, np.float32)) for c in coefs]
+    tB = [torch.tensor(flush_subnormals(b, np.float32)) for b in inter]
 
     def tfwd(A, W, B):
         for w, b in zip(W[:-1], B[:-1]):
@@ -370,16 +406,6 @@ def relu_engines(npz_path: Path, Xtest: np.ndarray, Xbench: np.ndarray):
             return r
 
         engines["torch_cuda"] = (_raw_cuda, _e2e_cuda)
-
-    arrays = IA.relu_inference_arrays(coefs, inter, dtype=np.float32)
-    try:
-        IA.verify_relu(coefs, inter, arrays, Xtest)
-        extra["footprint_dtype"] = "float32"
-    except AssertionError:
-        arrays = IA.relu_inference_arrays(coefs, inter, dtype=np.float64)
-        IA.verify_relu(coefs, inter, arrays, Xtest)
-        extra["footprint_dtype"] = "float64"
-    extra["footprint_bytes"] = IA.array_bytes(arrays)
     return engines, ref, extra
 
 
@@ -395,7 +421,8 @@ def relu_engines(npz_path: Path, Xtest: np.ndarray, Xbench: np.ndarray):
 # different questions.
 # ---------------------------------------------------------------------------
 
-def cbench_lgn(model, X_bool: np.ndarray, in_dim: int, cc: str) -> dict:
+def cbench_lgn(model, X_bool: np.ndarray, in_dim: int, cc: str,
+               n_classes: int = 2) -> dict:
     """difflogic's own benchmark, over its variants.
 
     'gates' is recorded but is NOT a prediction cost: it stops before GroupSum
@@ -404,58 +431,121 @@ def cbench_lgn(model, X_bool: np.ndarray, in_dim: int, cc: str) -> dict:
     so there is no per-sample unpack and no argmax at all. It is only defined
     for 2 classes, which every dataset in this study is.
     """
-    import subprocess
     from difflogic import CompiledLogicNet
 
+    X64 = np.stack([X_bool[b % len(X_bool)] for b in range(64)])
     chunk = np.zeros(in_dim, dtype=np.uint64)
     for b in range(64):
-        idx = np.nonzero(X_bool[b % len(X_bool)])[0]
-        chunk[idx] |= np.uint64(1) << np.uint64(b)
-    dp = Path(tempfile.gettempdir()) / "lgn_cbench_in.bin"
-    chunk.astype("<u8").tofile(dp)
+        chunk[np.nonzero(X64[b])[0]] |= np.uint64(1) << np.uint64(b)
+    with torch.no_grad():
+        scores = model(torch.tensor(X64, dtype=torch.float32)).numpy()
 
     c = CompiledLogicNet(model, num_bits=64)
     c.cpu_compiler = cc
     out = {}
-    for v in ("gates", "packed_cmp", "full_gs"):
-        try:
-            exe = c.compile_benchmark(str(dp), num_warmup=500,
-                                      num_repeats=CBENCH_REPEATS,
-                                      opt_level=3, variant=v)
-            r = subprocess.run([exe], capture_output=True, text=True, timeout=900)
-            out[v] = float(r.stdout.split(":")[1].strip().split()[0])
-        except Exception as exc:
-            out[v] = {"error": f"{type(exc).__name__}: {exc}"[:200]}
+    variants = ("gates", "packed_cmp", "full_gs") if n_classes == 2 else ("gates", "full_gs")
+    with tempfile.TemporaryDirectory(prefix="lgn-bench-") as td:
+        dp = Path(td) / "in.bin"
+        chunk.astype("<u8").tofile(dp)
+        for v in variants:
+            try:
+                exe = c.compile_benchmark(str(dp), num_warmup=500, opt_level=3,
+                                          variant=v, save_exe_path=str(Path(td) / v))
+                m = cbench.measure([exe])
+                _check_lgn_output(v, m.pop("stdout"), scores)
+                out[v] = m
+            except Exception as exc:
+                out[v] = {"error": f"{type(exc).__name__}: {exc}"[:200]}
     return out
 
 
+def _check_lgn_output(variant: str, stdout: str, scores: np.ndarray) -> None:
+    """The compiled kernel must decide the batch as the trained model does."""
+    from lgnrob.models.cbench import field
+    if variant == "packed_cmp":
+        word = int(field(stdout, "Class 0 ahead"), 16)
+        ok = all((word >> b & 1) == (s[0] > s[1]) for b, s in enumerate(scores))
+    elif variant == "full_gs":
+        counts = np.array(field(stdout, "Counts").split(), int).reshape(scores.shape)
+        ok = np.array_equal(counts.argmax(1), scores.argmax(1))
+    else:
+        return                              # 'gates' decides nothing
+    if not ok:
+        raise AssertionError(f"{variant} does not predict like the trained model")
+
+
 def cbench_relu(coefs, intercepts, X: np.ndarray, cc: str) -> dict:
-    """The matching benchmark for the MLP: same 64-sample hot batch, same
-    compiler and flags, same barrier/sink discipline, and the full decision
-    (every layer plus the logit>0 threshold) so it is the counterpart of
-    packed_cmp rather than of gates. See lgnrob.models.relu_cbench."""
+    """The matching benchmark for the MLP: same 64-sample hot batch, compiler,
+    flags and repetition, and the full decision. See lgnrob.models.relu_cbench."""
     from lgnrob.models import relu_cbench as RC
 
     out = {}
     for ctype in ("float", "double"):
         try:
-            out[ctype] = RC.run(coefs, intercepts, X, ctype=ctype, opt_level=3,
-                                cc=cc, num_repeats=CBENCH_REPEATS)["ns_per_sample"]
+            out[ctype] = RC.run(coefs, intercepts, X, ctype=ctype, opt_level=3, cc=cc)
         except Exception as exc:
             out[ctype] = {"error": f"{type(exc).__name__}: {exc}"[:200]}
     return out
 
 
+def time_reported(family, art: Path, X: np.ndarray, Xbench: np.ndarray,
+                  ref: np.ndarray, cb: dict, n_classes: int) -> dict:
+    """Inference time by one fixed method per family on every dataset, after
+    Petersen et al. (2022), on one thread (the paper's LGN times are those of
+    benchmark_vector_lgn.py, on 256 samples per operation):
+
+      LGN    difflogic's bit-packed C code, 64 samples per int64, inputs already
+             packed, output neurons added up by binary adders;
+      ReLU   PyTorch, float32, the whole test set as one batch.
+
+    How this option was identified in their paper: README.md, "Inference time"."""
+    if family == "lgn":
+        v = "packed_cmp" if n_classes == 2 else "full_gs"
+        if "error" in cb[v]:
+            raise RuntimeError(f"{art}: {cb[v]['error']}")
+        return {"engine": f"difflogic C ({v})", **cb[v]}
+
+    from lgnrob.models.relu_cbench import flush_subnormals
+    coefs, inter = load_relu_npz(art)
+    layers = []
+    for W, b in zip(coefs, inter):
+        lin = torch.nn.Linear(*W.shape)
+        with torch.no_grad():
+            lin.weight.copy_(torch.tensor(flush_subnormals(W, np.float32)).T)
+            lin.bias.copy_(torch.tensor(flush_subnormals(b, np.float32)))
+        layers += [lin, torch.nn.ReLU()]
+    net = torch.nn.Sequential(*layers[:-1]).eval()
+    with torch.no_grad():
+        out = net(torch.tensor(X, dtype=torch.float32)).numpy()
+        agree = float((relu_classes(out) == ref).mean())
+        if agree < 0.999:               # float32 may move a point on the boundary
+            raise AssertionError(f"{art}: PyTorch agrees on {agree:.4%} of the test set")
+        Xt = torch.tensor(Xbench, dtype=torch.float32)
+        return {"engine": "PyTorch float32", **cbench.measure_call(lambda: net(Xt), len(Xt))}
+
+
+def model_files(family, dataset, rung, cfg, seed) -> tuple[Path, Path, Path]:
+    """(model read by the engines, training record, checkpoint as saved)."""
+    d = (STUDY_ROOT / family / "mnist" if dataset == "mnist"
+         else SEL_ROOT / (relu_models(cfg) if family == "relu" else family)
+         / rung / dataset)
+    if family == "lgn":
+        stem = lgn_name(cfg['l'], cfg['k'], cfg['tau'], seed)
+        return d / f"{stem}.pt", d / f"{stem}.json", d / f"{stem}.pt"
+    stem = relu_name(cfg['arch'], seed)
+    return d / f"{stem}_weights.npz", d / f"{stem}.json", d / f"{stem}.joblib"
+
+
+def footprint(art: Path, dataset: str, seed: int) -> dict:
+    """lgnrob.footprint's size, checked on the whole test split."""
+    m = measure(art, load_encoded(dataset, seed=seed).X_test)
+    return {"footprint_bytes": m["footprint_bytes"],
+            "footprint_payload_bytes": m["payload_bytes"]}
+
+
 def bench_one(family, dataset, rung, cfg, seed, time_inference=True,
               run_cbench=False):
-    if family == "lgn":
-        d = SEL_ROOT / "lgn" / rung / dataset
-        stem = f"lgn_l{cfg['l']}_k{cfg['k']}_tau{cfg['tau']:g}_seed{seed}"
-        art, rec_p = d / f"{stem}.pt", d / f"{stem}.json"
-    else:
-        d = SEL_ROOT / "relu" / rung / dataset
-        stem = f"relu_{cfg['arch']}_seed{seed}"
-        art, rec_p = d / f"{stem}_weights.npz", d / f"{stem}.json"
+    art, rec_p, saved = model_files(family, dataset, rung, cfg, seed)
     if not (art.is_file() and rec_p.is_file()):
         return None
     rec = json.loads(rec_p.read_text())
@@ -477,20 +567,21 @@ def bench_one(family, dataset, rung, cfg, seed, time_inference=True,
         "train_accuracy": rec["train_accuracy"],
         "train_time_s": rec["train_time_s"],
         "train_device": rec.get("device", "cpu"),
-        "bytes_original_artifact": (art.with_suffix(".pt").stat().st_size
-                                    if family == "lgn"
-                                    else (d / f"{stem}.joblib").stat().st_size),
+        "bytes_original_artifact": saved.stat().st_size,
+        **footprint(art, dataset, seed),
     }
     if family == "lgn":
         out.update(k=cfg["k"], l=cfg["l"], tau=cfg["tau"])
     else:
-        out.update(arch=cfg["arch"], n_parameters=rec["n_parameters"],
+        out.update(arch=cfg["arch"], models=relu_models(cfg), n_parameters=rec["n_parameters"],
                    n_iter=rec["n_iter"], converged=rec["converged"])
 
     Xbench = _tile_to(Xt)
     n_bench = len(Xbench)
-    build = lgn_engines if family == "lgn" else relu_engines
-    engines, ref, extra = build(art, Xt, Xbench)
+    if family == "lgn":                  # compile only what will be timed
+        engines, ref, extra = lgn_engines(art, Xt, Xbench, compiled=time_inference)
+    else:
+        engines, ref, extra = relu_engines(art, Xt, Xbench)
     out.update(extra)
     out["n_bench"] = n_bench
 
@@ -521,7 +612,7 @@ def bench_one(family, dataset, rung, cfg, seed, time_inference=True,
         raise RuntimeError(f"{family}/{dataset}/{rung}/seed{seed}: every engine failed")
     # The raw and e2e winners are chosen SEPARATELY, because they are not the
     # same engine: on CUDA the forward pass is the fastest thing available while
-    # the host/device round trip dominates end to end (students/relu: torch_cuda
+    # the host/device round trip dominates end to end (Students/relu: torch_cuda
     # is 26.6 ns raw but 318 ns e2e, where numpy_f32 is 31.6 / 26.2). Reporting
     # the raw winner's e2e would libel a good engine with a number that belongs
     # to a different deployment question.
@@ -531,20 +622,20 @@ def bench_one(family, dataset, rung, cfg, seed, time_inference=True,
         if family == "lgn":
             m, _ = load_lgn_checkpoint(art, device="cpu")
             m.eval()
-            cb = cbench_lgn(m, Xt, in_dim, CBENCH_CC)
+            cb = cbench_lgn(m, Xt, in_dim, CBENCH_CC, n_classes=C)
             # 'gates' produces no class decision, so it can never be the
             # reported prediction cost -- only variants that decide a class are
             # eligible to win.
             eligible = ("packed_cmp", "full_gs")
         else:
-            with np.load(art) as z:
-                nL = sum(1 for k in z.files if k.startswith("W"))
-                cf = [z[f"W{i}"] for i in range(nL)]
-                ic = [z[f"b{i}"] for i in range(nL)]
-            cb = cbench_relu(cf, ic, Xt, CBENCH_CC)
+            cb = cbench_relu(*load_relu_npz(art), Xt, CBENCH_CC)
             eligible = ("float", "double")
-        out["cbench"] = cb
-        ok_cb = {k: v for k, v in cb.items()
+        # `cbench` holds the average per variant, `cbench_runs` every run.
+        out["cbench"] = {k: v if "error" in v else v["ns_per_sample"]
+                         for k, v in cb.items()}
+        out["cbench_runs"] = {k: v for k, v in cb.items() if "error" not in v}
+        out["reported"] = time_reported(family, art, Xt, Xbench, ref, cb, C)
+        ok_cb = {k: v for k, v in out["cbench"].items()
                  if k in eligible and not isinstance(v, dict)}
         if ok_cb:
             bw = min(ok_cb, key=ok_cb.get)
@@ -559,11 +650,17 @@ def bench_one(family, dataset, rung, cfg, seed, time_inference=True,
     return out
 
 
+def _mean_std(runs, key):
+    v = [r[key] for r in runs if r.get(key) is not None]
+    if not v:
+        return None
+    return {"mean": statistics.fmean(v),
+            "std": statistics.pstdev(v) if len(v) > 1 else 0.0, "n": len(v)}
+
+
 def aggregate(runs, timed):
-    def ms(key, src=None):
-        v = [r[key] for r in (src or runs) if r.get(key) is not None]
-        return {"mean": statistics.fmean(v),
-                "std": statistics.pstdev(v) if len(v) > 1 else 0.0, "n": len(v)}
+    def ms(key):
+        return _mean_std(runs, key)
 
     def md(key):
         v = [r[key]["median"] for r in timed]
@@ -572,6 +669,10 @@ def aggregate(runs, timed):
                 "min": float(np.min(v)), "max": float(np.max(v)), "n": len(v)}
 
     r0 = runs[0]
+    rep = [r["reported"]["ns_per_sample"] for r in runs if "reported" in r]
+    c_ns = [r["t_infer_c_ns_per_sample"] for r in runs if r.get("t_infer_c_ns_per_sample")]
+    c_runs = [x for r in runs if r.get("cbench_best_variant")
+              for x in r["cbench_runs"][r["cbench_best_variant"]]["runs_ns"]]
     o = {
         "family": r0["family"], "dataset": r0["dataset"], "rung": r0["rung"],
         "n_seeds_accuracy": len(runs), "n_seeds_timed": len(timed),
@@ -583,20 +684,56 @@ def aggregate(runs, timed):
         "t_infer_raw_per_sample_s": md("t_infer_raw_per_sample_s"),
         "t_infer_e2e_per_sample_s": md("t_infer_e2e_per_sample_s"),
         "best_engine": statistics.mode([r["best_engine"] for r in timed]),
-        "t_infer_c_ns_per_sample": ([r["t_infer_c_ns_per_sample"] for r in runs
-                                     if r.get("t_infer_c_ns_per_sample")] or [None])[0],
+        # See time_reported. Mean over the timed seeds.
+        "infer_ns_per_sample": ({"mean": statistics.fmean(rep), "n_seeds": len(rep),
+                                 "std": statistics.pstdev(rep),
+                                 "engine": next(r["reported"]["engine"] for r in runs
+                                                if "reported" in r)} if rep else None),
+        "t_infer_c_ns_per_sample": (statistics.median(c_ns) if c_ns else None),
+        "t_infer_c_runs": ({"n_seeds": len(c_ns), "n_runs": len(c_runs),
+                            "min": min(c_runs), "max": max(c_runs),
+                            "p25": float(np.percentile(c_runs, 25)),
+                            "p75": float(np.percentile(c_runs, 75))}
+                           if c_runs else None),
         "cbench_best_variant": ([r.get("cbench_best_variant") for r in runs
                                  if r.get("cbench_best_variant")] or [None])[0],
         "cbench": ([r.get("cbench") for r in runs if r.get("cbench")] or [None])[0],
         "best_engine_e2e": statistics.mode([r["best_engine_e2e"] for r in timed]),
     }
     if r0["family"] == "lgn":
-        o.update(label=f"lgn_l{r0['l']}_k{r0['k']}_tau{r0['tau']:g}",
+        o.update(label=lgn_name(r0['l'], r0['k'], r0['tau']),
                  size=r0["n_gates"], size_unit="gates")
     else:
-        o.update(label=f"relu_{r0['arch']}", size=r0["n_parameters"],
-                 size_unit="params", footprint_dtype=r0["footprint_dtype"])
+        o.update(label=relu_name(r0['arch']), size=r0["n_parameters"],
+                 size_unit="params")
     return o
+
+
+def fill_footprint(out_path: Path) -> int:
+    """Recompute the footprint of every model of an existing results file and
+    rewrite it; every other field, the timings included, is kept."""
+    payload = json.loads(out_path.read_text())
+    skipped = set()
+    for r in payload["per_seed"]:
+        r.pop("footprint_dtype", None)
+        if r["dataset"] not in DATASETS and r["dataset"] != "mnist":   # data gone
+            skipped.add(r["dataset"])
+            r["footprint_bytes"] = r["footprint_payload_bytes"] = None
+            continue
+        cfg = ({"k": r["k"], "l": r["l"], "tau": r["tau"]} if r["family"] == "lgn"
+               else {"arch": r["arch"], "models": relu_models(r)})
+        art, _, _ = model_files(r["family"], r["dataset"], r["rung"], cfg, r["seed"])
+        r.update(footprint(art, r["dataset"], r["seed"]))
+    for a in payload["aggregated"]:
+        a.pop("footprint_dtype", None)
+        runs = [r for r in payload["per_seed"] if (r["family"], r["dataset"], r["rung"])
+                == (a["family"], a["dataset"], a["rung"])]
+        a["footprint_bytes"] = _mean_std(runs, "footprint_bytes")
+    out_path.write_text(json.dumps(payload, indent=1))
+    if skipped:
+        print(f"no data for {sorted(skipped)}: footprint left empty")
+    print(f"wrote {out_path}")
+    return 0
 
 
 def _ft(s):
@@ -640,7 +777,7 @@ def render(agg, cpu_probe=None, env=None):
                 f"{a['best_engine']:>18}"
                 f"{c_txt:>11}"
                 f"{(a.get('cbench_best_variant') or '-'):>13}"
-                f"{a['footprint_bytes']['mean']/1024:>9.1f}KB")
+                f"{a['footprint_bytes']['mean']/1024 if a['footprint_bytes'] else float('nan'):>9.2f}KB")
         if cpu_probe:
             p = [cpu_probe.get(f"{ds}/{r}") for r in RUNGS]
             if all(p):
@@ -654,16 +791,22 @@ def main(argv=None) -> int:
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--dataset", action="append")
     p.add_argument("--seeds", type=int, default=10, help="seeds for accuracy/training")
-    p.add_argument("--timed-seeds", type=int, default=5,
-                   help="seeds that also get the full engine sweep; inference time "
+    p.add_argument("--timed-seeds", type=int, default=None,
+                   help="default 5, or 1 with --mnist (large C compiles): seeds that also get the full engine sweep; inference time "
                         "is set by architecture, so it needs fewer seeds than accuracy")
-    p.add_argument("--out", default="results/benchmark.json")
+    p.add_argument("--out", default=None,
+                   help="default results/benchmark.json, or "
+                        "results/benchmark_mnist.json with --mnist")
+    p.add_argument("--mnist", action="store_true",
+                   help="benchmark the MNIST models instead of the tabular ones")
     p.add_argument("--table", action="store_true")
-    p.add_argument("--cbench-seeds", type=int, default=1,
+    p.add_argument("--footprint-only", action="store_true",
+                   help="recompute the footprint of every model in --out, keeping "
+                        "every other field, and rewrite it")
+    p.add_argument("--cbench-seeds", type=int, default=3,
                    help="seeds that also get the compiled-C benchmark. The C "
-                        "regime times a hot 64-sample batch, so it depends on "
-                        "the architecture and barely on the fitted weights; one "
-                        "seed is enough and each variant costs a full C compile")
+                        "regime times a hot 64-sample batch: 10 runs of at least "
+                        "0.5 s per seed and variant, averaged")
     p.add_argument("--no-cbench", action="store_true")
     p.add_argument("--cbench-pin-isa", action="store_true",
                    help=f"compile the C benchmarks for a fixed "
@@ -673,21 +816,17 @@ def main(argv=None) -> int:
                         f"some vector performance. Default is -march=native.")
     args = p.parse_args(argv)
 
-    # Both families always go through the same wrapper, so their flags cannot
-    # drift apart. Default is the pinned ISA; --cbench-march-native opts out
-    # and is recorded in the output so a non-portable run is never mistaken
-    # for a portable one.
     global CBENCH_CC
     flags = " ".join(CBENCH_ISA) if args.cbench_pin_isa else "-march=native"
-    wrap = REPO / "scripts" / "cc-bench"
-    wrap.write_text(f'#!/bin/bash\nexec gcc {flags} "$@"\n')
-    wrap.chmod(0o755)
-    CBENCH_CC = str(wrap)
+    CBENCH_CC = compiler(flags)
 
-    out_path = REPO / args.out
+    out_path = REPO / (args.out or ("results/benchmark_mnist.json" if args.mnist
+                                    else "results/benchmark.json"))
     probe = REPO / "results" / "lgn_cpu_train_probe.json"
     cpu_probe = json.loads(probe.read_text()) if probe.is_file() else None
 
+    if args.footprint_only:
+        return fill_footprint(out_path)
     if args.table:
         if not out_path.is_file():
             print(f"no {out_path}")
@@ -696,9 +835,14 @@ def main(argv=None) -> int:
         print(render(_p["aggregated"], cpu_probe, _p.get("environment")))
         return 0
 
-    sel = {f: json.loads((REPO / "results" / f"selected_{f}.json").read_text())
-           for f in ("lgn", "relu")}
-    datasets = args.dataset or sorted(sel["lgn"])
+    if args.timed_seeds is None:
+        args.timed_seeds = 1 if args.mnist else 5
+    if args.mnist:
+        sel, datasets = mnist_selection(), ["mnist"]
+    else:
+        sel = {f: json.loads((REPO / "results" / f"selected_{f}.json").read_text())
+               for f in ("lgn", "relu")}
+        datasets = args.dataset or sorted(sel["lgn"])
 
     per_seed, agg = [], []
     for ds in datasets:
@@ -706,9 +850,11 @@ def main(argv=None) -> int:
             for rung in RUNGS:
                 e = sel[fam][ds][rung]
                 cfg = ({"k": e["k"], "l": e["l"], "tau": e["tau"]} if fam == "lgn"
-                       else {"arch": e["arch"]})
+                       else {"arch": e["arch"], "models": relu_models(e)})
                 runs = []
                 for seed in range(args.seeds):
+                    print(f"  {time.strftime('%H:%M:%S')} {fam}/{ds}/{rung}/seed{seed}",
+                          flush=True)
                     r = bench_one(fam, ds, rung, cfg, seed,
                                   time_inference=seed < args.timed_seeds,
                                   run_cbench=(not args.no_cbench
@@ -737,7 +883,8 @@ def main(argv=None) -> int:
             "estimator": "median (min/mad/max also recorded)",
             "bench_min_samples": BENCH_MIN_SAMPLES,
             "cpu": _cpu_model(), "cpu_count": os.cpu_count(),
-            "cbench_cc": CBENCH_CC, "cbench_repeats": CBENCH_REPEATS,
+            "cbench_cc": CBENCH_CC, "cbench_runs": cbench.RUNS,
+            "cbench_min_run_s": cbench.MIN_RUN_S,
             "cbench_flags": flags, "cbench_isa_pinned": args.cbench_pin_isa,
             "cbench_note": "hot 64-sample batch timed in C; compute-bound "
                            "microbenchmark, not streaming throughput",

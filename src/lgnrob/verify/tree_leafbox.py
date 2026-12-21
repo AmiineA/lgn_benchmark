@@ -18,7 +18,7 @@ mapper or the objective rather than a tie.
 THE DISTANCE IS THE SHARED ONE. Ordered blocks cost `w_f * |v - v0|` with
 `w_f = 1/(n_buckets-1)`; a categorical costs `CATEGORICAL_SWITCH_COST` if the
 path forces it elsewhere. Identical to the LGN MILP's objective and the ReLU
-one -- verified numerically to 1.8e-15 across all six datasets.
+one -- verified numerically to 1.8e-15 on every dataset.
 
 THE SUBTLETY THAT MAKES IT CORRECT. Clamping is only optimal because the cost
 is SEPARABLE across features and each leaf's constraint set is a product of
@@ -35,7 +35,7 @@ import math
 import numpy as np
 
 
-from lgnrob.config_lgn import CATEGORICAL_SWITCH_COST
+from lgnrob.config import CATEGORICAL_SWITCH_COST
 
 
 def _int_range(lo_f, hi_f, lo_bound, hi_bound):

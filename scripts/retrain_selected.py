@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-Retrain the 36 selected models (6 datasets x {lgn,relu} x {small,mid,large})
+Retrain the selected models (each dataset x {lgn,relu} x {small,mid,large})
 WITH checkpoints, so the benchmark has something to load.
 
 The grids ran with --no-checkpoint: they existed to CHOOSE the configurations,
-and keeping 1260 + 840 checkpoints to throw all but 36 of them away would have
+and keeping 1260 + 840 checkpoints to throw all but the selected ones away would have
 cost far more inodes than the project quota had (it did not have them: the LGN
 grid later died on exactly that limit). So the selected configurations are
 retrained here, once, and only these keep their weights.
@@ -15,7 +15,7 @@ retrained here, once, and only these keep their weights.
 WHY BOTH FAMILIES ARE RETRAINED, even though every ReLU checkpoint already
 exists on disk from the grid. Training TIME is a reported column, and a time is
 only meaningful against the machine that produced it. The ReLU grid times came
-from Narval's CPUs and the LGN grid times from Narval's GPUs, in different jobs,
+from cluster CPUs and the LGN grid times from cluster GPUs, in different jobs,
 months apart. Rerunning both here means every training time in the final table
 comes from ONE machine in ONE session. The ReLU refit is ~40 minutes total, which
 is a small price for removing a cross-machine comparison from the headline table.
@@ -47,13 +47,17 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "scripts"))
 
-RUNGS = ("small", "mid", "large")
+from sizes import RUNGS, lgn_name, relu_name  # noqa: E402
+
 N_SEEDS = 10
 OUT_ROOT = REPO / "results" / "selected_models"
 
 
+SELECTION = None      # --selection: a selection file other than the one in use
+
+
 def selected(family: str) -> dict:
-    p = REPO / "results" / f"selected_{family}.json"
+    p = Path(SELECTION or REPO / "results" / f"selected_{family}.json")
     if not p.is_file():
         raise SystemExit(f"missing {p} -- run scripts/select_models.py --family {family} first")
     return json.loads(p.read_text())
@@ -73,7 +77,7 @@ def _done(out_dir: Path, stem: str, ckpt_suffix: str) -> bool:
 def train_lgn_cell(dataset: str, rung: str, cfg: dict, seeds, verbose=True) -> None:
     out = OUT_ROOT / "lgn" / rung
     for seed in seeds:
-        stem = f"lgn_l{cfg['l']}_k{cfg['k']}_tau{cfg['tau']:g}_seed{seed}"
+        stem = lgn_name(cfg['l'], cfg['k'], cfg['tau'], seed)
         if _done(out / dataset, stem, ".pt"):
             if verbose:
                 print(f"  skip {dataset}/{rung}/seed{seed} (already done)")
@@ -90,7 +94,7 @@ def train_lgn_cell(dataset: str, rung: str, cfg: dict, seeds, verbose=True) -> N
                # RNG every time an iterator is created -- including the test
                # loader's, which does not even shuffle -- so each evaluation
                # consumes a draw and shifts every later train shuffle. Passing 0
-               # here (to silence progress output) changed students/small/seed0
+               # here (to silence progress output) changed Students/small/seed0
                # from the grid's 0.6455696203 to 0.6708860759, i.e. it silently
                # trained a different network than the one the selection chose.
                "--eval-freq", str(cfg["eval_freq"]),
@@ -98,17 +102,23 @@ def train_lgn_cell(dataset: str, rung: str, cfg: dict, seeds, verbose=True) -> N
         subprocess.run(cmd, check=True, cwd=REPO)
 
 
-def train_relu_cell(dataset: str, rung: str, cfg: dict, seeds, verbose=True) -> None:
-    out = OUT_ROOT / "relu" / rung
+def train_relu_cell(dataset: str, rung: str, cfg: dict, seeds, verbose=True,
+                    early_stopping=False) -> None:
+    # Own directory with early stopping: file names carry only the architecture
+    # and the seed, so the two kinds of network would overwrite each other.
+    out = OUT_ROOT / ("relu_es" if early_stopping else "relu") / rung
     for seed in seeds:
-        stem = f"relu_{cfg['arch']}_seed{seed}"
+        stem = relu_name(cfg['arch'], seed)
         if _done(out / dataset, stem, ".joblib"):
             if verbose:
                 print(f"  skip {dataset}/{rung}/seed{seed} (already done)")
             continue
         cmd = [sys.executable, str(REPO / "scripts" / "train_relu.py"),
                "--dataset", dataset, "--arch", cfg["arch"],
-               "--seed", str(seed), "--out", str(out)]
+               "--seed", str(seed), "--out", str(out),
+               # Same patience as the width grid (run_relu_task.py).
+               *(["--early-stopping", "--n-iter-no-change", "200"]
+                 if early_stopping else [])]
         subprocess.run(cmd, check=True, cwd=REPO)
 
 
@@ -189,10 +199,21 @@ def main(argv=None) -> int:
     p.add_argument("--all", action="store_true")
     p.add_argument("--dataset", action="append", help="restrict to these datasets")
     p.add_argument("--seeds", type=int, default=N_SEEDS)
+    p.add_argument("--selection", default=None, metavar="JSON",
+                   help="with --family: train the models of this selection "
+                        "instead of results/selected_<family>.json")
+    p.add_argument("--early-stopping", action="store_true",
+                   help="relu: train with early stopping, into "
+                        "results/selected_models/relu_es")
     p.add_argument("--lgn-cpu-probe", action="store_true",
                    help="measure LGN CPU training throughput; writes "
                         "results/lgn_cpu_train_probe.json")
     args = p.parse_args(argv)
+    if args.selection:
+        if not args.family:
+            p.error("--selection needs --family")
+        global SELECTION
+        SELECTION = args.selection
 
     if args.lgn_cpu_probe:
         print("LGN CPU training throughput (per-iteration x iteration count):")
@@ -224,7 +245,8 @@ def main(argv=None) -> int:
                 cfg = {"k": e["k"], "l": e["l"], "tau": e["tau"], **train_cfg(ds)}
                 train_lgn_cell(ds, rung, cfg, seeds)
             else:
-                train_relu_cell(ds, rung, {"arch": e["arch"]}, seeds)
+                train_relu_cell(ds, rung, {"arch": e["arch"]}, seeds,
+                                early_stopping=args.early_stopping)
     return 0
 
 

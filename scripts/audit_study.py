@@ -32,7 +32,10 @@ bounds (the ones OMLT derives from the [0,1] input box), unstable fraction and
 weight scale; LGN gate mix.
 
 Output: results/robustness/study/<dataset>__<model>__<method>[__tag].json,
-rewritten after every point; a rerun skips the points already there.
+rewritten after every point; a rerun skips the points already there. A point
+timed on a contended core is not recorded (audit_common.uncontended): the task
+stops with exit code 75 and is to be resubmitted on another node. `--todo`
+prints the sbatch arguments for everything still missing.
 """
 
 from __future__ import annotations
@@ -40,7 +43,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import subprocess
+import re
 import sys
 import tempfile
 import time
@@ -53,10 +56,12 @@ sys.path.insert(0, str(REPO / "src"))
 import numpy as np  # noqa: E402
 
 import study_config as cfgmod  # noqa: E402
+from audit_common import (CONTENDED_EXIT, Contended, atomic_write, run_omlt,  # noqa: E402
+                          uncontended, warm_gurobi, with_licence_retry)
+from run_robustness_lgn import solve_point  # noqa: E402
 from train_study import out_dir, stem  # noqa: E402
 
 OUT = REPO / "results" / "robustness" / "study"
-ENTRYPOINT = REPO / "src" / "lgnrob" / "verify" / "relu" / "omlt" / "entrypoint.py"
 RELU_EPSILON_REL = 1e-6
 XOR_OPS, CONST_OPS, COPY_OPS = {6, 9}, {0, 15}, {3, 5, 10, 12}
 
@@ -67,18 +72,28 @@ def audit_cells() -> list[dict]:
     """(model, method) pairs in a fixed order. MNIST is audited by
     run_robustness_images_targeted.py, not here."""
     out = []
-    for fam in ("lgn", "relu"):
-        for c in cfgmod.cells(fam):
-            if c["dataset"] == "mnist":
-                continue
-            if fam == "relu":
-                methods = ["omlt", "omlt_relaxed", "mipverify"]
-            else:
-                methods = ["milp", "clearlgn"]
-                if c["group"] == "sweep" and c["k"] == 256:       # E3: depth sweep
-                    methods.append("omlt_embed")
-            for m in methods:
-                out.append(dict(c, family=fam, method=m))
+    # the memory-matched sweeps come last, so that older task ids never move
+    for mem in (False, True):
+        for fam in ("lgn", "relu"):
+            out += _audit_cells(fam, mem)
+    return out
+
+
+def _audit_cells(fam: str, mem: bool) -> list[dict]:
+    out = []
+    for c in cfgmod.cells(fam):
+        if c["dataset"] == "mnist" or (c["group"] == "mem") != mem:
+            continue
+        if fam == "relu":
+            methods = ["omlt", "omlt_relaxed", "mipverify"]
+        elif mem:                     # LGN against ReLU: the plain MILP only
+            methods = ["milp"]
+        else:
+            methods = ["milp", "clearlgn"]
+            if c["group"] == "sweep" and c["k"] == 256:       # E3: depth sweep
+                methods.append("omlt_embed")
+        for m in methods:
+            out.append(dict(c, family=fam, method=m))
     return out
 
 
@@ -154,31 +169,41 @@ def lgn_diagnostics(gnet) -> dict:
 
 # ------------------------------------------------------------------- solvers
 
-def solve_lgn(method, model, in_dim, x, pred, ns, cs, w, time_limit, seed):
-    from lgnrob.verify.clearlgn.loop import ClearLgnConfig, clearlgn_solve
-    from run_robustness_lgn import ABLATION, _TIMING_FIELDS, _REDUCTION_FIELDS, _as_float
+def reusable_points(cell, idxs, time_limit, feas_tol, tag):
+    """Points whose outcome at `time_limit` is already known (see --reuse).
 
-    cfg = ClearLgnConfig(objective="l1", ablation=ABLATION[method],
-                         time_limit=time_limit, seed=seed, root_relaxation=True)
-    t0 = time.perf_counter()
-    r, rec = clearlgn_solve(model, in_dim, x, pred, 2, ns, cs, w, cfg=cfg)
-    wall = time.perf_counter() - t0
-    rs = r.get("r_star")
-    out = {"robust": r.get("robust"), "distance": _as_float(r.get("distance")),
-           "r_star": str(rs) if rs is not None else None,
-           "lower": _as_float(r.get("lower")), "status": r.get("status"),
-           "exact": r.get("exact"), "t_total_wall": wall}
-    for f in _TIMING_FIELDS + _REDUCTION_FIELDS + (
-            "root_relaxation_bound", "root_gap", "node_count", "simplex_iterations",
-            "n_nonzeros", "mip_gap", "witness_verified"):
-        v = getattr(rec, f, None)
-        if v is not None:
-            out[f] = _as_float(v)
-    return out
+    MIPVerify has ONE budget per point, bound tightening included
+    (MIPVERIFY_POINT_CAP): a point that already used it up, whatever the split
+    between bounds and search, is a time-out and is not run again.
+    """
+    cap = float(os.environ.get("MIPVERIFY_POINT_CAP", 600))
+    found = {}
+    for src in ("e3", "e3long") if tag.startswith("e3") else (None, "long"):
+        f = out_path(cell, src)
+        if not f.is_file():
+            continue
+        d = json.loads(f.read_text())
+        if d.get("feasibility_tol", 1e-9) != feas_tol or d["time_limit_s"] > time_limit:
+            continue
+        for pt in d["points"]:
+            if pt["test_index"] not in idxs:
+                continue
+            solved = str(pt["status"]).lower() == "optimal"
+            pt = {**pt, "reused_from_limit_s": d["time_limit_s"]}
+            if cell["method"] == "mipverify":
+                if pt["pipeline_s"] >= cap:
+                    pt.update(status="TOTAL_TIME_LIMIT", exact=False, pipeline_s=cap,
+                              point_cap_s=cap)
+                elif not solved:
+                    continue
+            elif not solved and d["time_limit_s"] != time_limit:
+                continue
+            found[pt["test_index"]] = pt
+    return list(found.values())
 
 
 def solve_relu(method, specs, x, pred, coefs, inter, onnx_path, model_id,
-               logit_scale, time_limit, seed, test_index):
+               logit_scale, time_limit, seed, test_index, feas_tol=1e-9):
     from run_robustness_relu import cost_terms, domain_constraints, verify_witness
 
     relax = method == "omlt_relaxed"
@@ -193,25 +218,10 @@ def solve_relu(method, specs, x, pred, coefs, inter, onnx_path, model_id,
         "flip_constraint": flip, "cost_terms": cost_terms(specs, x), "norm": "L1",
         "collect_root_relaxation": True,
         "solver": {"name": "gurobi", "output_flag": 0, "threads": 1, "seed": seed,
-                   "int_feas_tol": 1e-9, "feasibility_tol": 1e-9,
+                   "int_feas_tol": 1e-9, "feasibility_tol": feas_tol,
                    "time_limit_s": time_limit},
     }
-    with tempfile.TemporaryDirectory() as td:
-        jp, rp = Path(td) / "job.json", Path(td) / "res.json"
-        jp.write_text(json.dumps(job))
-        t0 = time.perf_counter()
-        proc = subprocess.run([sys.executable, str(ENTRYPOINT), "--job", str(jp),
-                               "--out", str(rp)], capture_output=True, text=True)
-        wall = time.perf_counter() - t0
-        res = json.loads(rp.read_text()) if rp.is_file() else None
-    if res is None:
-        raise RuntimeError(f"idx={test_index}: no result\n{proc.stdout[-1500:]}\n{proc.stderr[-1500:]}")
-    if res.get("status") == "error" and res.get("error") is None:
-        # Gurobi stopped with a status the entrypoint does not map (e.g.
-        # numerical trouble): a recorded outcome of the point, not a crash.
-        res["status"] = f"other:{res.get('solver_termination')}"
-    elif res.get("status") == "error":
-        raise RuntimeError(f"idx={test_index}: {res.get('error')}\n{(res.get('traceback') or '')[-1500:]}")
+    res, wall = run_omlt(job, f"idx={test_index}")
     tm, st, ms = res.get("timings") or {}, res.get("solver_stats") or {}, res.get("model_stats") or {}
     status = res["status"]
     rec = {"robust": status == "infeasible", "distance": res.get("objective_self_reported"),
@@ -230,43 +240,12 @@ def solve_relu(method, specs, x, pred, coefs, inter, onnx_path, model_id,
         rec["root_gap"] = (d - rb) / d
     wit = res.get("witness_encoded")
     if wit is not None and not rec["robust"] and not relax:
-        verify_witness(specs, x, wit, coefs, inter, pred, rec["distance"], eps)
+        verify_witness(specs, x, wit, coefs, inter, pred, rec["distance"])
         rec["witness_verified"] = True
     return rec
 
 
 # ---------------------------------------------------------------------- main
-
-def with_licence_retry(fn, *a, tries=20, **k):
-    """Retry fn when the Alliance Gurobi token server is overloaded.
-
-    With a few hundred audits starting together, license1.computecanada.ca
-    sometimes answers "Did not receive reasonable data from token server".
-    That is a licence checkout failure before any solving, so the point is
-    simply solved again after a random back-off; nothing it timed is kept.
-    """
-    import random
-    for attempt in range(1, tries + 1):
-        try:
-            return fn(*a, **k)
-        except Exception as e:                         # noqa: BLE001
-            if "token server" not in str(e).lower() or attempt == tries:
-                raise
-            wait = random.uniform(30, 120)
-            print(f"  licence server busy (attempt {attempt}/{tries}), "
-                  f"retrying in {wait:.0f}s", flush=True)
-            time.sleep(wait)
-
-
-def warm_gurobi():
-    import gurobipy as gp
-    t = time.perf_counter()
-    m = gp.Model()
-    m.Params.OutputFlag = 0
-    m.optimize()
-    m.dispose()
-    return time.perf_counter() - t
-
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__,
@@ -274,11 +253,24 @@ def main(argv=None) -> int:
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--task-id", type=int)
     g.add_argument("--list", action="store_true")
+    g.add_argument("--todo", action="store_true",
+                   help="print the array of tasks with fewer than --n-points points "
+                        "(with --tag, --filter) and the nodes found contended")
     p.add_argument("--n-points", type=int, default=50)
     p.add_argument("--time-limit", type=float, default=60.0)
+    p.add_argument("--feas-tol", type=float, default=1e-9,
+                   help="Gurobi FeasibilityTol. Experiment E3 (omlt_embed and its "
+                        "milp counterpart) must use 1e-6: at 1e-9 Gurobi 11-13 "
+                        "return false optima on the embedded LGNs")
+    p.add_argument("--reuse", action="store_true",
+                   help="start a longer-limit file from what is already known: "
+                        "points solved at 60 s (a higher limit cannot change them) "
+                        "and points already run at this limit (untagged and 'long' "
+                        "files, or 'e3' and 'e3long' for a tag starting with e3); "
+                        "only the others are run")
     p.add_argument("--tag", default=None, help="suffix of the output file, e.g. long")
     p.add_argument("--filter", default=None,
-                   help="--list only: show cells whose name contains this text")
+                   help="--list and --todo: only the cells whose name contains this text")
     args = p.parse_args(argv)
 
     cells = audit_cells()
@@ -294,6 +286,9 @@ def main(argv=None) -> int:
         print(f"{len(cells)} cells -> array=0-{len(cells) - 1}")
         return 0
 
+    if args.todo:
+        return todo(cells, args)
+
     for v in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
         os.environ.setdefault(v, "1")
     import torch
@@ -307,6 +302,8 @@ def main(argv=None) -> int:
         raise SystemExit(f"missing model {ckpt}")
     trec = json.loads(rec_path.read_text())
     ds, seed, method = c["dataset"], c["seed"], c["method"]
+    if method == "omlt_embed" and args.feas_tol < 1e-6:
+        raise SystemExit("omlt_embed needs --feas-tol 1e-6 (see --help)")
     enc = load_encoded(ds, seed=seed)
     X, y, specs = enc.X_test.astype(np.float64), enc.y_test.astype(int), enc.specs
     print(f"task {args.task_id}: {ds} {ckpt.name} {method}", flush=True)
@@ -328,12 +325,9 @@ def main(argv=None) -> int:
             diag["relu"] = relu_diagnostics(coefs, inter, enc.in_dim)
             logit_scale = 1.0
     else:
-        with np.load(ckpt.with_name(ckpt.stem + "_weights.npz")) as z:
-            nL = sum(1 for k in z.files if k.startswith("W"))
-            coefs = [z[f"W{i}"] for i in range(nL)]
-            inter = [z[f"b{i}"] for i in range(nL)]
-        from lgnrob.models.embed import relu_forward
-        preds = (relu_forward(coefs, inter, X)[:, 0] > 0).astype(int)
+        from lgnrob.models.relu import load_relu_npz, relu_classes, relu_forward
+        coefs, inter = load_relu_npz(ckpt.with_name(ckpt.stem + "_weights.npz"))
+        preds = relu_classes(relu_forward(coefs, inter, X))
         diag = {"relu": relu_diagnostics(coefs, inter, enc.in_dim)}
         logit_scale = float(trec["logit_scale"])
 
@@ -353,31 +347,41 @@ def main(argv=None) -> int:
     payload = json.loads(path.read_text()) if path.is_file() else {
         "cell": {k: v for k, v in c.items()}, "model": str(ckpt.relative_to(REPO)),
         "test_accuracy": trec["test_accuracy"], "method": method,
-        "time_limit_s": args.time_limit, "threads": 1, "objective": "l1",
+        "time_limit_s": args.time_limit, "feasibility_tol": args.feas_tol, "threads": 1, "objective": "l1",
         "point_order_seed": seed, "diagnostics": diag, "points": []}
-    done = {pt["test_index"] for pt in payload["points"]}
+    # never resume a file made under another protocol
+    old = (payload["time_limit_s"], payload.get("feasibility_tol", 1e-9))
+    if old != (args.time_limit, args.feas_tol):
+        raise SystemExit(f"{path.name} has (time limit, feasibility tol) {old}, this run "
+                         f"{(args.time_limit, args.feas_tol)}: use another --tag")
     idxs = pick_points(preds, y, seed, args.n_points)
+    if args.reuse and not path.is_file():
+        if not args.tag:
+            raise SystemExit("--reuse needs --tag")
+        payload["points"] = reusable_points(c, set(idxs), args.time_limit,
+                                            args.feas_tol, args.tag)
+        path.write_text(json.dumps(payload, indent=1))
+        print(f"reused {len(payload['points'])} of {len(idxs)} points", flush=True)
+    done = {pt["test_index"] for pt in payload["points"]}
 
     if c["family"] == "lgn" and method != "omlt_embed":
         ns, cs, w = layout_for(ds, seed=seed)
 
     if method == "mipverify":
         from mipverify_bridge import solve_points
-        todo = [i for i in idxs if i not in done]
-        for k in range(len(todo)):
-            pts = [{"idx": i, "x": X[i], "pred": int(preds[i]), "target": None}
-                   for i in todo[k:k + 1]]
-            npz = ckpt.with_name(ckpt.stem + "_weights.npz")
-            for rec in with_licence_retry(solve_points, npz, coefs, inter,
-                                          f"{ds}_{ckpt.stem}", pts, args.time_limit):
-                i = rec["test_index"]
+        npz = ckpt.with_name(ckpt.stem + "_weights.npz")
+        for i in idxs:
+            if i in done:
+                continue
+            pts = [{"idx": i, "x": X[i], "pred": int(preds[i]), "target": None}]
+            for rec in with_licence_retry(uncontended, solve_points, npz, coefs, inter,
+                                          f"{ds}_{ckpt.stem}", pts, args.time_limit,
+                                          args.feas_tol):
                 rec.update(true_label=int(y[i]), pred_class=int(preds[i]))
                 payload["points"].append(rec)
                 print(f"  idx={i} {rec['status']} d={rec['distance']} "
                       f"pipe={rec['pipeline_s']:.2f}s", flush=True)
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(payload, indent=1))
-            tmp.replace(path)
+            atomic_write(path, payload)
         idxs = []
 
     t_start = time.perf_counter()
@@ -386,16 +390,15 @@ def main(argv=None) -> int:
             continue
         pred = int(preds[i])
         if c["family"] == "lgn" and method != "omlt_embed":
-            rec = with_licence_retry(solve_lgn, method, model, enc.in_dim, X[i], pred,
-                                     ns, cs, w, args.time_limit, 0)
+            rec = uncontended(solve_point, method, model, enc.in_dim, X[i], pred, ns, cs, w,
+                              args.time_limit, 0, feas_tol=args.feas_tol, solver_stats=True)
         else:
-            rec = with_licence_retry(solve_relu, method, specs, X[i], pred, coefs, inter,
-                                     onnx_path, model_id, logit_scale, args.time_limit, 0, i)
+            rec = with_licence_retry(uncontended, solve_relu, method, specs, X[i], pred, coefs, inter,
+                                     onnx_path, model_id, logit_scale, args.time_limit, 0, i,
+                                     args.feas_tol)
         rec.update(test_index=i, true_label=int(y[i]), pred_class=pred)
         payload["points"].append(rec)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload, indent=1))
-        tmp.replace(path)
+        atomic_write(path, payload)
         el = time.perf_counter() - t_start
         print(f"  {n}/{len(idxs)} idx={i} {rec['status']} r*={rec.get('distance')} "
               f"pipe={rec.get('pipeline_s') or 0:.2f}s nodes={rec.get('node_count')}  "
@@ -404,5 +407,31 @@ def main(argv=None) -> int:
     return 0
 
 
+def todo(cells, args) -> int:
+    """What is left to run, as sbatch arguments. Reads files only."""
+    ids = []
+    for i, c in enumerate(cells):
+        op = out_path(c, args.tag)
+        if args.filter and args.filter not in op.name:
+            continue
+        n = len(json.loads(op.read_text())["points"]) if op.is_file() else 0
+        if n < args.n_points:
+            ids.append(i)
+            print(f"{i:4d}  {n:3d}/{args.n_points} pts  {op.name}")
+    hosts = set()
+    for log in (REPO / "logs").glob("audit-*.out"):
+        hosts.update(re.findall(r"contended core on ([\w-]+)", log.read_text(errors="replace")))
+    print(f"{len(ids)} tasks incomplete")
+    if ids:
+        print("--array=" + ",".join(map(str, ids))
+              + (f" --exclude={','.join(sorted(hosts))}" if hosts else ""))
+    return 0
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except Contended as e:
+        print(f"CONTENDED: stopped, {e}. Points already done are kept; resubmit "
+              f"this task with --exclude={os.uname().nodename.split('.')[0]}", flush=True)
+        raise SystemExit(CONTENDED_EXIT)

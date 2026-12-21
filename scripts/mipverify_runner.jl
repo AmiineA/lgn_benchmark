@@ -33,7 +33,7 @@ const ENV_GRB = Gurobi.Env()
 optimizer = () -> Gurobi.Optimizer(ENV_GRB)
 tl = Float64(job["time_limit"])
 main_opts = Dict("OutputFlag" => 0, "Threads" => 1, "TimeLimit" => tl, "Seed" => 0,
-                 "IntFeasTol" => 1e-9, "FeasibilityTol" => 1e-9)
+                 "IntFeasTol" => 1e-9, "FeasibilityTol" => Float64(get(job, "feasibility_tol", 1e-9)))
 tight_opts = Dict("OutputFlag" => 0, "Threads" => 1,
                   "TimeLimit" => Float64(job["tightening_time_limit"]))
 alg = Dict("interval_arithmetic" => MIPVerify.interval_arithmetic, "lp" => MIPVerify.lp,
@@ -82,6 +82,9 @@ if !isempty(points)
         norm_order = 1, tightening_algorithm = alg, tightening_options = tight_opts,
         margin = Float64(job["margin"]))
 end
+# The bridge tells a point that used up its budget from a process that never
+# got as far as starting it.
+touch(outpath * ".started")
 for p in points
     push!(results, solve_point(p))
     open(outpath, "w") do io

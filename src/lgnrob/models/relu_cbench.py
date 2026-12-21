@@ -1,32 +1,23 @@
 """
-A C benchmark for the ReLU family, mirroring difflogic's own.
+A C benchmark for the ReLU networks, the counterpart of the LGN's compiled one
+(difflogic's CompiledLogicNet): weights baked in as constants, one batch of 64
+samples kept in cache and replayed, a clock read inside the process, the same
+compiler, flags and warm-up, and the complete class decision (logit > 0, or the
+argmax with more than two classes).
 
-WHY THIS EXISTS. The LGN side is timed by CompiledLogicNet.compile_benchmark:
-weights baked into C as constants, one hot batch, a tight loop timed with
-clock_gettime inside the process, `__asm__ volatile` barriers and a volatile
-sink so nothing is optimised away. Timing the ReLU with numpy against that would
-compare a cache-resident hand-compiled kernel with a memory-streaming BLAS call
-and report the difference as an architectural result. It is not one.
+THE KERNEL is the standard dense matrix-product micro-kernel of BLAS libraries
+(Goto and van de Geijn, 2008): the running sums of up to 6 units for 2 vectors
+of samples stay in registers while the inputs are scanned, with inputs and
+weights stored in the order they are read. A plain triple loop writes every
+partial sum back to memory and was up to 1.9 times slower than numpy's own
+product on the wide networks, which would have charged the ReLU networks for a
+bad implementation. The paper's ReLU times are PyTorch's, not this kernel's
+(benchmark_models.time_reported); this one is kept as a like-for-like check.
 
-So this generates the same shape of benchmark for the MLP, and deliberately
-copies difflogic's choices rather than improving on them:
-
-  * the same batch of 64 samples per call, so both families amortise call
-    overhead over the same number of points;
-  * the same `-O{opt_level}` flags and the same compiler, no -march=native on
-    one side and not the other;
-  * the same barrier/sink discipline;
-  * the same divisor convention (repeats * batch), so "per sample" means the
-    same thing in both outputs.
-
-The kernel computes the full decision -- every layer plus the `logit > 0`
-threshold -- so it is the counterpart of the LGN's `packed_cmp` variant (a
-complete class decision), not of `gates` (which produces no decision at all).
-
-CORRECTNESS. The generated program prints the number of positive predictions
-over its batch; `run()` refuses to return a timing unless that matches the numpy
-reference on the same batch. A fast kernel computing the wrong function is not a
-faster model.
+CORRECTNESS. The program prints the sum of the predicted classes over its batch,
+and `run()` refuses to return a time unless it matches numpy's. The input is
+read from a file at run time, since a constant input lets the compiler
+precompute the answer and remove the timed loop.
 """
 
 from __future__ import annotations
@@ -38,182 +29,149 @@ from pathlib import Path
 
 import numpy as np
 
-BATCH = 64          # matches difflogic's samples-per-packed-word
+from lgnrob.models.cbench import BATCH, MIN_RUN_S, RUNS, field, measure
+from lgnrob.models.relu import relu_classes, relu_forward
+
+VECTOR_BYTES = 32           # one AVX2 register
+PANEL = 6                   # units per panel: 6 x 2 sums fit the 16 registers
+
+
+def flush_subnormals(a: np.ndarray, dtype) -> np.ndarray:
+    """`a` in `dtype`, with magnitudes below its smallest normal number set to 0.
+    Weight decay drives the weights of dead units there, where each
+    multiplication costs a CPU many times its usual price."""
+    a = np.array(a, dtype=dtype, order="C")
+    a[np.abs(a) < np.finfo(dtype).tiny] = 0
+    return a
+
+
+def _tile(ctype: str) -> int:
+    """Samples processed together: two vectors."""
+    return 2 * VECTOR_BYTES // (4 if ctype == "float" else 8)
 
 
 def _c_array(name: str, arr: np.ndarray, ctype: str) -> str:
-    """Always emit an exponent, never a bare integer: `0f` and `1f` are invalid
-    C float literals, and numpy formats plenty of weights as exactly that."""
-    flat = np.asarray(arr).ravel()
+    """Always emit an exponent, never a bare integer: `0f` is not valid C."""
+    flat = flush_subnormals(arr, np.float32 if ctype == "float" else np.float64).ravel()
     fmt = "{:.9e}f" if ctype == "float" else "{:.17e}"
     body = ", ".join(fmt.format(float(v)) for v in flat)
     return f"static const {ctype} {name}[{flat.size}] = {{{body}}};"
 
 
-def generate_c(coefs, intercepts, X: np.ndarray, ctype: str = "float",
-               num_warmup: int = 500, num_repeats: int = 200_000) -> str:
-    """X must have exactly BATCH rows: the hot batch, replayed every iteration."""
-    assert len(X) == BATCH, f"expected {BATCH} rows, got {len(X)}"
-    in_dim = coefs[0].shape[0]
-    sizes = [in_dim] + [c.shape[1] for c in coefs]
-    widest = max(sizes)
+def _panels(n_out: int) -> list[tuple[int, int]]:
+    return [(o, min(PANEL, n_out - o)) for o in range(0, n_out, PANEL)]
 
-    lines = ["#include <stddef.h>", "#include <stdio.h>", "#include <stdlib.h>",
-             "#include <time.h>", ""]
+
+def generate_c(coefs, intercepts, ctype: str = "float", num_warmup: int = 500) -> str:
+    T = _tile(ctype)
+    vl = T // 2
+    sizes = [coefs[0].shape[0]] + [c.shape[1] for c in coefs]
+    n_input = sizes[0] * BATCH
+    c = ["#include <stddef.h>", "#include <stdio.h>", "#include <stdlib.h>",
+         "#include <time.h>",
+         f"typedef {ctype} V __attribute__((vector_size({VECTOR_BYTES})));",
+         f"typedef {'int' if ctype == 'float' else 'long long'} M "
+         f"__attribute__((vector_size({VECTOR_BYTES})));", ""]
     for i, (W, b) in enumerate(zip(coefs, intercepts)):
-        lines.append(_c_array(f"W{i}", W, ctype))
-        lines.append(_c_array(f"b{i}", b, ctype))
-    # The INPUT is read from a file at run time, exactly as difflogic's own
-    # benchmark does, and is NOT a compile-time constant. Baking it in lets the
-    # compiler prove mlp_batch() is a pure function of constants and hoist the
-    # whole call out of the timed loop -- which it does: an early version of
-    # this file reported 0.0018 ns/sample for a 325-MAC network, i.e. the loop
-    # had been optimised away entirely. The weights stay baked in because that
-    # is the model, and it mirrors difflogic compiling gate ops into the code.
-    lines += [f"static {ctype} INP[{X.size}];",
-              "static volatile int _sink_i = 0;", ""]
-
-    # One sample through the network: dense + ReLU per hidden layer, raw logit
-    # out of the last. No final activation, matching the exported graph -- a
-    # baked-in sigmoid here would silently change the decision boundary.
-    # SAMPLE-MINOR layout: activations live as A[unit * BATCH + sample], so the
-    # innermost loop runs over the 64 samples and vectorises cleanly (one AVX2
-    # register holds 8 of them). The obvious layout -- a dot product per sample
-    # -- cannot vectorise here because the hidden layers are only 4 to 64 units
-    # wide, and it measured 47 ns/sample against numpy/BLAS's 25 ns on the same
-    # model. This is the same blocking BLAS itself uses, so the comparison is
-    # against ReLU's best rather than against a strawman loop.
-    lines += [
-        f"static __attribute__((noinline)) int mlp_batch(void) {{",
-        f"    {ctype} A[{widest * BATCH}], Z[{widest * BATCH}];",
-        f"    int positive = 0;",
-        f"    for (size_t i = 0; i < {in_dim * BATCH}; ++i) A[i] = INP[i];",
-    ]
+        # Panel after panel, and inside a panel input after input.
+        packed = np.concatenate([np.asarray(W)[:, o:o + h].ravel()
+                                 for o, h in _panels(sizes[i + 1])])
+        c += [_c_array(f"W{i}", packed, ctype), _c_array(f"b{i}", b, ctype)]
+    c += [f"static {ctype} INP[{n_input}] __attribute__((aligned(64)));",
+          "static volatile long _sink = 0;", "",
+          "static __attribute__((noinline)) int mlp_batch(void) {",
+          "    int total = 0;",
+          f"    for (size_t t = 0; t < {BATCH // T}; ++t) {{",
+          f"        const V *A0 = (const V *)&INP[t * {sizes[0] * T}];"]
     for i in range(len(coefs)):
-        n_in, n_out = sizes[i], sizes[i + 1]
-        last = (i == len(coefs) - 1)
-        lines += [
-            f"    for (size_t o = 0; o < {n_out}; ++o) {{",
-            f"        {ctype} *zo = &Z[o * {BATCH}];",
-            f"        for (size_t s = 0; s < {BATCH}; ++s) zo[s] = b{i}[o];",
-            f"        for (size_t d = 0; d < {n_in}; ++d) {{",
-            f"            const {ctype} w = W{i}[d * {n_out} + o];",
-            f"            const {ctype} *ad = &A[d * {BATCH}];",
-            f"            for (size_t s = 0; s < {BATCH}; ++s) zo[s] += ad[s] * w;",
-            f"        }}",
-            ("" if last else
-             f"        for (size_t s = 0; s < {BATCH}; ++s) "
-             f"zo[s] = zo[s] > 0 ? zo[s] : 0;"),
-            f"    }}",
-            f"    for (size_t i = 0; i < {n_out * BATCH}; ++i) A[i] = Z[i];",
-        ]
-    lines += [
-        f"    for (size_t s = 0; s < {BATCH}; ++s) positive += (A[s] > 0);",
-        f"    return positive;",
-        f"}}",
-        "",
-        "int main(int argc, char **argv) {",
-        "    int r = 0;",
-        "    if (argc < 2) { fprintf(stderr, \"need data path\\n\"); return 2; }",
-        "    FILE *f = fopen(argv[1], \"rb\");",
-        "    if (!f) { fprintf(stderr, \"cannot open %s\\n\", argv[1]); return 2; }",
-        f"    if (fread(INP, sizeof({ctype}), {X.size}, f) != {X.size}) "
-        f"{{ fprintf(stderr, \"short read\\n\"); return 2; }}",
-        "    fclose(f);",
-        f"    for (int i = 0; i < {num_warmup}; i++) r = mlp_batch();",
-        "    _sink_i = r;",
-        "    struct timespec t0, t1;",
-        "    clock_gettime(CLOCK_MONOTONIC, &t0);",
-        f"    for (int i = 0; i < {num_repeats}; i++) {{",
-        '        __asm__ volatile("" ::: "memory");',
-        # Accumulate into the VOLATILE sink inside the loop. `r = mlp_batch();`
-        # is not enough: only the final r is ever observed, so the compiler
-        # deletes every call but the last -- which it did, reporting 0.002
-        # ns/sample for a 320-MAC network. A volatile read-modify-write each
-        # iteration makes every call observable. difflogic does not need this
-        # because its kernel writes into an output buffer.
-        "        _sink_i += mlp_batch();",
-        "    }",
-        "    clock_gettime(CLOCK_MONOTONIC, &t1);",
-        "    _sink_i = r;",
-        f"    double ns = ((t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec))"
-        f" / ((double){num_repeats} * {BATCH});",
-        '    printf("Per sample: %.4f ns\\n", ns);',
-        '    printf("Positive: %d\\n", r);',
-        "    return 0;",
-        "}",
-    ]
-    return "\n".join(lines)
+        n_in, n_out, last = sizes[i], sizes[i + 1], i == len(coefs) - 1
+        c.append(f"        V A{i + 1}[{2 * n_out}];")
+        for o, h in _panels(n_out):
+            c += ["        {", f"            const {ctype} *w = &W{i}[{o * n_in}];"]
+            c += [f"            V s{j}_{v} = (V){{0}} + b{i}[{o + j}];"
+                  for j in range(h) for v in (0, 1)]
+            c += [f"            for (size_t d = 0; d < {n_in}; ++d, w += {h}) {{",
+                  f"                const V x0 = A{i}[2 * d], x1 = A{i}[2 * d + 1];"]
+            c += [f"                s{j}_{v} += x{v} * w[{j}];"
+                  for j in range(h) for v in (0, 1)]
+            c.append("            }")
+            for j in range(h):
+                for v in (0, 1):
+                    s = f"s{j}_{v}"
+                    val = s if last else f"(V)((M)({s} > 0) & (M){s})"
+                    c.append(f"            A{i + 1}[{2 * (o + j) + v}] = {val};")
+            c.append("        }")
+    n_last, out = sizes[-1], f"A{len(coefs)}"
+    c.append(f"        for (size_t s = 0; s < {T}; ++s) {{")
+    if n_last == 1:
+        c.append(f"            total += {out}[s / {vl}][s % {vl}] > 0;")
+    else:                               # argmax: the first maximum wins, as in numpy
+        c += ["            int best = 0;",
+              f"            const {ctype} *z = (const {ctype} *){out};",
+              f"            for (int o = 1; o < {n_last}; ++o)",
+              f"                if (z[o * {T} + s] > z[best * {T} + s]) best = o;",
+              "            total += best;"]
+    c += ["        }", "    }", "    return total;", "}", "",
+          "int main(int argc, char **argv) {",
+          '    if (argc < 3) { fprintf(stderr, "usage: data batches\\n"); return 2; }',
+          "    const long repeats = atol(argv[2]);",
+          '    FILE *f = fopen(argv[1], "rb");',
+          '    if (!f) { fprintf(stderr, "cannot open %s\\n", argv[1]); return 2; }',
+          f"    if (fread(INP, sizeof({ctype}), {n_input}, f) != {n_input}) "
+          '{ fprintf(stderr, "short read\\n"); return 2; }',
+          "    fclose(f);", "    int r = 0;",
+          f"    for (int i = 0; i < {num_warmup}; i++) r = mlp_batch();",
+          "    struct timespec t0, t1;",
+          "    clock_gettime(CLOCK_MONOTONIC, &t0);",
+          "    for (long i = 0; i < repeats; i++) {",
+          '        __asm__ volatile("" ::: "memory");',
+          # The volatile sum makes every call observable: without it the
+          # compiler keeps the last call only.
+          "        _sink += mlp_batch();",
+          "    }",
+          "    clock_gettime(CLOCK_MONOTONIC, &t1);",
+          "    double ns = ((t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec))"
+          f" / ((double)repeats * {BATCH});",
+          '    printf("Per sample: %.4f ns\\n", ns);',
+          '    printf("Class sum: %d\\n", r);',
+          "    return 0;", "}"]
+    return "\n".join(c)
 
 
 def run(coefs, intercepts, X: np.ndarray, ctype: str = "float",
-        opt_level: int = 3, cc: str = "cc", num_repeats: int = 200_000,
-        extra_flags: tuple = ()) -> dict:
-    """Compile, verify against numpy, and return {ns_per_sample, compile_time_s}."""
+        opt_level: int = 3, cc: str = "cc", runs: int = RUNS,
+        min_run_s: float = MIN_RUN_S) -> dict:
+    """Compile, time (see cbench.measure) and check against numpy."""
     Xb = np.ascontiguousarray(X[:BATCH], dtype=np.float64)
     if len(Xb) < BATCH:                       # tile a short split up to one batch
         Xb = np.concatenate([Xb] * (-(-BATCH // len(Xb))))[:BATCH]
+    ref = int(relu_classes(relu_forward(coefs, intercepts, Xb)).sum())
+    T = _tile(ctype)
 
-    a = Xb
-    for W, b in zip(coefs[:-1], intercepts[:-1]):
-        a = np.maximum(a @ W + b, 0.0)
-    ref_positive = int(((a @ coefs[-1] + intercepts[-1]).ravel() > 0).sum())
+    with tempfile.TemporaryDirectory(prefix="relu-bench-") as td:
+        src, exe, data = Path(td) / "b.c", Path(td) / "b", Path(td) / "in.bin"
+        src.write_text(generate_c(coefs, intercepts, ctype=ctype))
+        t0 = time.perf_counter()
+        r = subprocess.run([cc, f"-O{opt_level}", "-o", str(exe), str(src)],
+                           capture_output=True, text=True)
+        compile_time = time.perf_counter() - t0
+        if r.returncode != 0:
+            raise RuntimeError(f"ReLU benchmark compilation failed:\n{r.stderr[:2000]}")
+        # T samples after T samples, and inside them input after input.
+        np.concatenate([Xb[s:s + T].T.ravel() for s in range(0, BATCH, T)]).astype(
+            np.float32 if ctype == "float" else np.float64).tofile(data)
+        m = measure([str(exe), str(data)], runs, min_run_s)
 
-    src = generate_c(coefs, intercepts, Xb, ctype=ctype, num_repeats=num_repeats)
-    with tempfile.NamedTemporaryFile("w", suffix=".c", delete=False) as f:
-        f.write(src)
-        c_path = f.name
-    exe = str(Path(tempfile.gettempdir()) / f"relu_bench_{ctype}_{opt_level}")
-    t0 = time.perf_counter()
-    r = subprocess.run([cc, f"-O{opt_level}", *extra_flags, "-o", exe, c_path],
-                       capture_output=True)
-    compile_time = time.perf_counter() - t0
-    Path(c_path).unlink(missing_ok=True)
-    if r.returncode != 0:
-        raise RuntimeError(f"ReLU benchmark compilation failed:\n"
-                           f"{r.stderr.decode()[:2000]}")
-
-    data_path = Path(tempfile.gettempdir()) / f"relu_bench_in_{ctype}.bin"
-    # Transposed to match the kernel's sample-minor layout: INP[d * BATCH + s].
-    Xb.T.astype(np.float32 if ctype == "float" else np.float64
-                ).ravel(order="C").tofile(data_path)
-    out = subprocess.run([exe, str(data_path)], capture_output=True,
-                         text=True, timeout=600)
-    if out.returncode != 0:
-        raise RuntimeError(f"ReLU benchmark run failed: {out.stderr[:500]}")
-    ns = pos = None
-    for line in out.stdout.splitlines():
-        if line.startswith("Per sample:"):
-            ns = float(line.split(":")[1].strip().split()[0])
-        elif line.startswith("Positive:"):
-            pos = int(line.split(":")[1])
-    if ns is None or pos is None:
-        raise RuntimeError(f"unparsable benchmark output: {out.stdout!r}")
-    if pos != ref_positive:
+    got = int(field(m.pop("stdout"), "Class sum"))
+    if got != ref:
         raise AssertionError(
-            f"the C kernel predicts {pos} positives on the batch where numpy "
-            f"predicts {ref_positive} -- it is not computing this model "
-            f"({ctype}); its timing is meaningless")
-
-    # PLAUSIBILITY GUARD. A correct result proves the kernel computes the right
-    # function, not that the timed loop actually ran it: dead-store elimination
-    # can delete every call but the last while main() still prints the right
-    # answer. So the implied arithmetic rate is checked against something no
-    # single core can do. MAX_MACS_PER_NS is deliberately generous -- ~8 MACs
-    # per cycle from AVX2 FMA at ~5 GHz is about 40 -- so this only fires on
-    # results that are physically impossible, never on merely fast ones.
+            f"the C kernel's predicted classes sum to {got} on the batch where "
+            f"numpy's sum to {ref}: it is not computing this model ({ctype})")
+    # A right answer does not prove that the timed loop ran. One core cannot
+    # pass ~100 multiply-adds per ns with these vectors.
     macs = int(sum(c.size for c in coefs))
-    MAX_MACS_PER_NS = 200.0
-    if ns > 0 and macs / ns > MAX_MACS_PER_NS:
-        raise AssertionError(
-            f"{ns:.4f} ns/sample for {macs} MACs implies {macs/ns:.0f} MACs/ns, "
-            f"which no single core can sustain -- the timed loop was optimised "
-            f"away rather than executed. Check that mlp_batch()'s result is "
-            f"consumed inside the loop and that INP is not a compile-time "
-            f"constant.")
-    return {"ns_per_sample": ns, "macs_per_sample": macs,
-            "macs_per_ns": macs / ns if ns else None,
-            "compile_time_s": compile_time,
-            "ctype": ctype, "opt_level": opt_level,
-            "flags": list(extra_flags), "batch": BATCH,
-            "n_positive": pos, "verified": True}
+    if macs / m["ns_per_sample"] > 200.0:
+        raise AssertionError(f"{m['ns_per_sample']:.4f} ns/sample for {macs} "
+                             f"multiply-adds: the timed loop was optimised away")
+    return {**m, "macs_per_sample": macs, "compile_time_s": compile_time,
+            "ctype": ctype}

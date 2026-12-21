@@ -322,7 +322,8 @@ void apply_logic_gate_net (bool const *inp, {BITS_TO_DTYPE[32]} *out, size_t len
 
         # ── includes ──────────────────────────────────────────────────────────
         c += ['#include <stddef.h>', '#include <stdint.h>',
-              '#include <stdbool.h>', '#include <stdio.h>', '#include <time.h>', '']
+              '#include <stdbool.h>', '#include <stdio.h>', '#include <stdlib.h>',
+              '#include <time.h>', '']
 
         # ── global sinks (declared first so all functions can reference them) ─
         c += [f'static volatile {dtype} _sink = 0;',
@@ -395,7 +396,9 @@ void apply_logic_gate_net (bool const *inp, {BITS_TO_DTYPE[32]} *out, size_t len
             c += ['    return best;', '}', '']
 
         # ── main ──────────────────────────────────────────────────────────────
-        c.append('int main(void) {')
+        # The timed batch count can be given as argument; num_repeats is the default.
+        c.append('int main(int argc, char **argv) {')
+        c.append(f'    const long repeats = argc > 1 ? atol(argv[1]) : {num_repeats};')
 
         # declarations
         if variant in ('gates', 'full_gs', 'packed_cmp'):
@@ -446,7 +449,7 @@ void apply_logic_gate_net (bool const *inp, {BITS_TO_DTYPE[32]} *out, size_t len
         # timed loop
         c += ['    struct timespec t0, t1;',
               '    clock_gettime(CLOCK_MONOTONIC, &t0);',
-              f'    for (int i = 0; i < {num_repeats}; i++) {{',
+              f'    for (long i = 0; i < repeats; i++) {{',
               '        __asm__ volatile("" ::: "memory");']
         if variant in ('gates', 'full_gs', 'packed_cmp'):
             c.append(f'        logic_gate_net(inp_packed, out_packed);')
@@ -472,9 +475,16 @@ void apply_logic_gate_net (bool const *inp, {BITS_TO_DTYPE[32]} *out, size_t len
 
         # timing calculation — scalar divides by num_repeats only (1 sample/call)
         # packed divides by num_repeats * num_bits (64 samples/call)
-        divisor = f'{num_repeats}' if variant == 'scalar' else f'{num_repeats} * {self.num_bits}'
+        divisor = '(double)repeats' if variant == 'scalar' else f'(double)repeats * {self.num_bits}'
         c.append(f'    double ns = ((t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec)) / ({divisor});')
         c.append(f'    printf("Per sample: %.4f ns\\n", ns);')
+        # What the batch was predicted as, for the caller to check.
+        if variant == 'packed_cmp':
+            c.append('    printf("Class 0 ahead: %llx\\n", (unsigned long long)cmp_result);')
+        if variant == 'full_gs':
+            c.append(f'    printf("Counts:");')
+            c.append(f'    for (int i = 0; i < {self.num_bits} * {self.num_classes}; i++) printf(" %d", result[i]);')
+            c.append(f'    printf("\\n");')
         c.append(f'    return 0;')
         c.append('}')
 

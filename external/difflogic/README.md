@@ -30,7 +30,8 @@ same bug here.
 `difflogic.patch` in the parent directory is the exact diff against upstream
 `469702c` for the package (528 lines). Two kinds of change:
 
-* **`compiled_model.py` (+277 lines) -- MINE.** `get_c_benchmark_code(...,
+* **`compiled_model.py` (+277 lines) -- written for this
+  project.** `get_c_benchmark_code(...,
   variant=...)` and `compile_benchmark(..., variant=...)`: a self-contained C
   benchmark per variant, each with its own warm-up, its own timed loop and no
   shared state with the others. `packed_cmp` (gates + ripple-carry adder +
@@ -44,8 +45,7 @@ same bug here.
 
 ## Using it
 
-Put this directory ahead of any installed difflogic on `PYTHONPATH`
-(`slurm/benchmark.sh` does so). The compiled CUDA extension `difflogic_cuda` is
+Put this directory ahead of any installed difflogic on `PYTHONPATH`. The compiled CUDA extension `difflogic_cuda` is
 NOT vendored -- it is a build artifact and must come from the environment, which
 is why `packbitstensor.py`'s `import difflogic_cuda` still resolves against the
 installed one. That is sound precisely because the kernel diff is inert.

@@ -34,24 +34,13 @@ from pathlib import Path
 import numpy as np
 from sklearn.neural_network import MLPClassifier
 
-from lgnrob.datasets.loaders import load_for_relu
+from lgnrob.datasets.loaders import load_for_relu, validation_split
+from lgnrob.models.relu import relu_forward
+from sizes import relu_name
+
 
 # Each rung IS its hidden-layer specification: a number is one hidden layer of
 # that width, `x` adds a layer.
-def forward_logit(coefs, intercepts, X):
-    """Dense + ReLU with NO final activation, returning the scalar logit.
-
-    sklearn stores `coefs_` as (n_in, n_out); torch's nn.Linear stores
-    (n_out, n_in). A transposed export yields a perfectly valid network that
-    is simply a DIFFERENT network, and every distance computed from it would
-    be wrong but entirely plausible -- so the orientation is fixed here, once.
-    """
-    a = np.asarray(X, dtype=np.float64)
-    for W, b in zip(coefs[:-1], intercepts[:-1]):
-        a = np.maximum(a @ W + b, 0.0)
-    return (a @ coefs[-1] + intercepts[-1]).ravel()
-
-
 def parse_arch(arch: str) -> tuple[int, ...]:
     try:
         return tuple(int(p) for p in arch.lower().split("x"))
@@ -74,6 +63,11 @@ def main(argv=None) -> int:
                         "(the mechanism-study protocol)")
     p.add_argument("--validation-fraction", type=float, default=0.1)
     p.add_argument("--n-iter-no-change", type=int, default=50)
+    p.add_argument("--select-fraction", type=float, default=0.0,
+                   help="hold out this share of the training split, unseen by "
+                        "training and early stopping, and record val_accuracy "
+                        "on it, for selecting the width without the test set")
+    p.add_argument("--no-checkpoint", action="store_true")
     p.add_argument("--out", default="results/relu")
     p.add_argument("--no-warmup", action="store_true",
                    help="skip the warm-up fit; train_time_s then includes BLAS "
@@ -82,6 +76,10 @@ def main(argv=None) -> int:
 
     hidden = parse_arch(args.arch)
     X_tr, y_tr, X_te, y_te, C, in_dim = load_for_relu(args.dataset, seed=args.seed)
+    if args.select_fraction:
+        fit, held = validation_split(y_tr, args.seed, args.select_fraction)
+        X_sel, y_sel = X_tr[held], y_tr[held]
+        X_tr, y_tr = X_tr[fit], y_tr[fit]
 
     # WARM-UP on synthetic data, so the timed fit does not pay BLAS thread-pool
     # setup or first-touch page faults -- the same reasoning as the inference
@@ -149,7 +147,7 @@ def main(argv=None) -> int:
         # largest and matters most. This IS the reference forward pass the
         # verifier uses, so computing it the same way here also checks the
         # export path agrees.
-        logits = forward_logit(clf.coefs_, clf.intercepts_, X_te)
+        logits = relu_forward(clf.coefs_, clf.intercepts_, X_te).ravel()
         if C > 2:
             # Multi-class: the same structural symptom is a network that puts
             # every test point in one class.
@@ -171,14 +169,15 @@ def main(argv=None) -> int:
 
     out_dir = Path(args.out) / args.dataset
     out_dir.mkdir(parents=True, exist_ok=True)
-    stem = f"relu_{args.arch}_seed{args.seed}"
+    stem = relu_name(args.arch, args.seed)
 
-    import joblib
     ckpt = out_dir / f"{stem}.joblib"
-    joblib.dump(clf, ckpt)
-    np.savez(out_dir / f"{stem}_weights.npz",
-             **{f"W{i}": c for i, c in enumerate(clf.coefs_)},
-             **{f"b{i}": b for i, b in enumerate(clf.intercepts_)})
+    if not args.no_checkpoint:
+        import joblib
+        joblib.dump(clf, ckpt)
+        np.savez(out_dir / f"{stem}_weights.npz",
+                 **{f"W{i}": c for i, c in enumerate(clf.coefs_)},
+                 **{f"b{i}": b for i, b in enumerate(clf.intercepts_)})
 
     n_params = sum(c.size for c in clf.coefs_) + sum(b.size for b in clf.intercepts_)
     record = {
@@ -198,8 +197,13 @@ def main(argv=None) -> int:
         "n_retries": n_retries,
         "logit_scale": logit_scale,
         "logit_abs_max": float(np.max(np.abs(logits))),
-        "checkpoint": str(ckpt), "checkpoint_bytes": ckpt.stat().st_size,
     }
+    if not args.no_checkpoint:
+        record["checkpoint"] = str(ckpt)
+        record["checkpoint_bytes"] = ckpt.stat().st_size
+    if args.select_fraction:
+        record["select_fraction"] = args.select_fraction
+        record["val_accuracy"] = float(clf.score(X_sel, y_sel))
     (out_dir / f"{stem}.json").write_text(json.dumps(record, indent=1))
     print(f"{args.dataset} relu_{args.arch} -> test {test_acc:.4f}  "
           f"({train_time_s:.1f}s, {n_params} params, "

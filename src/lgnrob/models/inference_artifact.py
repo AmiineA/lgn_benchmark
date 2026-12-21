@@ -1,36 +1,20 @@
 """
-The smallest representation of a trained model that can still run inference,
-for both families, plus an evaluator that runs from exactly that representation.
+A hardened LGN as plain numpy arrays, and a forward pass that runs from them
+alone: one uint8 operator per gate and its two input indices, booleans
+throughout.
 
-This is what the benchmark's memory-footprint column measures. Neither training
-checkpoint is a fair answer to "how big is this model":
+benchmark_models.py times this forward pass as the `numpy_bool` engine, and
+build_instance_set.py uses it to find the test points every model classifies
+correctly. `verify_lgn` refuses the arrays unless they reproduce the torch
+model's prediction on every point.
 
-  * An LGN .pt stores `weights` as [k, 16] float32 -- the SOFT MIXTURE over the
-    sixteen binary ops that only exists so the network can be differentiated.
-    Inference uses argmax over those sixteen, i.e. 4 bits per gate. It also
-    stores `selected_inputs` as int64, where the index range never needs more
-    than uint16. On students/small that is 32 kB of tensors standing in for a
-    model that needs about 1 kB.
-  * A ReLU .joblib pickles the whole fitted MLPClassifier -- optimiser moments,
-    loss curve, the lot -- none of which a forward pass reads.
-
-So both families are exported down to exactly the arrays a forward pass touches,
-and `verify_*` re-runs the predictions from those arrays and refuses to return a
-size unless they match the original model on every point. A footprint number for
-a representation that cannot reproduce the model is not a measurement of
-anything.
-
-The headline number is the SUM OF ARRAY BYTES (what must be resident to
-predict), not a file size: .npz is a zip container whose per-array headers cost
-more than the payload for the smaller models, which would measure the container
-rather than the model. File sizes are recorded alongside anyway.
+(The memory footprint is lgnrob.footprint's, not the size of these arrays.)
 """
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import numpy as np
+
 
 # difflogic's sixteen binary ops (functional.py::bin_op) evaluated on booleans.
 # Indices are difflogic's own and must not be reordered: they index the argmax
@@ -62,10 +46,6 @@ def _smallest_uint(max_value: int) -> type:
             return dt
     return np.uint64
 
-
-# ---------------------------------------------------------------------------
-# LGN
-# ---------------------------------------------------------------------------
 
 def lgn_inference_arrays(model) -> dict:
     """{ops_i, conn_i} per LogicLayer: the 4-bit gate choice (as uint8) and the
@@ -119,59 +99,5 @@ def verify_lgn(model, arrays: dict, X: np.ndarray) -> np.ndarray:
         raise AssertionError(
             f"minimal LGN artifact disagrees with the torch model on {n}/{len(ref)} "
             f"points -- the exported gate ops or connections do not describe the "
-            f"same network, so its size is not this model's footprint")
+            f"same network")
     return got
-
-
-# ---------------------------------------------------------------------------
-# ReLU
-# ---------------------------------------------------------------------------
-
-def relu_inference_arrays(coefs, intercepts, dtype=np.float32) -> dict:
-    """Weights and biases only. float32 by default: it is what any real
-    deployment ships, and `verify_relu` refuses it if it changes a single
-    prediction."""
-    out = {}
-    for i, (W, b) in enumerate(zip(coefs, intercepts)):
-        out[f"W{i}"] = np.ascontiguousarray(W, dtype=dtype)
-        out[f"b{i}"] = np.ascontiguousarray(b, dtype=dtype)
-    out["n_layers"] = np.array(len(coefs), dtype=np.uint8)
-    return out
-
-
-def relu_predict(arrays: dict, X: np.ndarray) -> np.ndarray:
-    n = int(arrays["n_layers"])
-    a = np.ascontiguousarray(X, dtype=arrays["W0"].dtype)
-    for i in range(n - 1):
-        a = np.maximum(a @ arrays[f"W{i}"] + arrays[f"b{i}"], 0)
-    logit = (a @ arrays[f"W{n-1}"] + arrays[f"b{n-1}"]).ravel()
-    return (logit > 0).astype(np.int64)
-
-
-def verify_relu(coefs, intercepts, arrays: dict, X: np.ndarray) -> np.ndarray:
-    a = np.ascontiguousarray(X, dtype=np.float64)
-    for W, b in zip(coefs[:-1], intercepts[:-1]):
-        a = np.maximum(a @ W + b, 0.0)
-    ref = ((a @ coefs[-1] + intercepts[-1]).ravel() > 0).astype(np.int64)
-    got = relu_predict(arrays, X)
-    if not np.array_equal(ref, got):
-        n = int((ref != got).sum())
-        raise AssertionError(
-            f"the {arrays['W0'].dtype} ReLU artifact changes {n}/{len(ref)} "
-            f"predictions against the float64 reference -- it is not a lossless "
-            f"inference format for this model, so fall back to float64")
-    return got
-
-
-# ---------------------------------------------------------------------------
-
-def array_bytes(arrays: dict) -> int:
-    """What must be resident to predict. Scalars describing the shape
-    (n_layers, n_classes) are counted too -- they are part of the format."""
-    return int(sum(np.asarray(v).nbytes for v in arrays.values()))
-
-
-def save_npz(path: Path, arrays: dict) -> int:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    np.savez(path, **arrays)
-    return path.stat().st_size

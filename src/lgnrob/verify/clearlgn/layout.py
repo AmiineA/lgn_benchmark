@@ -1,14 +1,14 @@
 """
-`FeatureLayout` -- one unified, EXACT view of the input space that
-robustness/lgn_circuit.py's NumericBitSpec/CatBitSpec pair describes in two
+`FeatureLayout` -- one unified, EXACT view of the input space that the
+numeric and categorical specs of lgnrob.verify.layout_adapter describe in two
 halves.
 
 Two things this adds over the specs themselves.
 
 1. Exact arithmetic. Every cost here is a `fractions.Fraction`, never a
-   float. The whole correctness argument of Algorithm 1 rests on
-   "two distinct achievable distances differ by at least eta"
-   (Remark 2/rem:grid), and a float 1/3 breaks that claim silently.
+   float. The whole correctness argument of the ClearLGN loop rests on
+   "two distinct achievable distances differ by at least eta" (see
+   clearlgn/grid.py), and a float 1/3 breaks that claim silently.
    Floats are produced only at the boundary, when handing a number to
    Gurobi (see clearlgn/loop.py), and solver output coming back is compared
    with a tolerance.
@@ -23,12 +23,12 @@ Bit-index convention -- READ THIS
 =================================
 The paper indexes thermometer bits from 1: `t_{f,i} = 1 iff v_f >= i`, for
 i = 1..k_f-1. This repository indexes from 0: `bits[i] = 1 iff v_f > i`,
-equivalently `v_f >= i+1` (see milp_lgn._numeric_l1_expr, which restates
-Proposition 2 in exactly this convention). So
+equivalently `v_f >= i+1` (see lgn_milp._numeric_l1_expr, which writes the
+thermometer distance in exactly this convention). So
 
         repo bit i   ==   paper bit t_{f, i+1}
 
-and Lemma 5's freezing rule, stated in the paper as "fix i > v0+rho to 0 and
+and the freezing rule, stated 1-based as "fix i > v0+rho to 0 and
 i <= v0-rho to 1", becomes in repo indices
 
         fix bits[i] = 0  for  i >= v0 + rho
@@ -37,8 +37,8 @@ i <= v0-rho to 1", becomes in repo indices
 This off-by-one is the single easiest place to introduce a wrong-but-
 plausible answer, so freezing is NOT implemented from that rule directly:
 clearlgn/freezing.py derives it from the isolated costs c_p(alpha) computed
-here, and tests/test_clearlgn_freezing.py checks the result against the
-literal Lemma 5 formula independently.
+here, and tests/test_clearlgn_units.py checks the result against the
+closed formula, implemented independently.
 """
 
 from dataclasses import dataclass, replace
@@ -65,7 +65,7 @@ def exact_fraction(x, what="value"):
     accepting an unrepresentable value: every weight in this repository is
     1/(k_f - 1) for an integer k_f and gamma is 1/2, so anything that does
     not round-trip means the layout has changed in a way the grid-gap
-    argument of Remark 2 would not survive.
+    argument (clearlgn/grid.py) would not survive.
     """
     if isinstance(x, Fraction):
         return x
@@ -73,8 +73,8 @@ def exact_fraction(x, what="value"):
     if abs(float(fr) - float(x)) > 1e-12 * max(1.0, abs(float(x))):
         raise ValueError(
             f"{what}={x!r} is not an exact rational with denominator <= {_MAX_DENOM}. "
-            f"ClearLGN needs exact costs: the grid gap eta of Remark 2 (and hence "
-            f"the termination argument of Theorem 14) is only valid if every "
+            f"ClearLGN needs exact costs: the grid gap eta (and hence the "
+            f"termination argument of the ClearLGN loop) is only valid if every "
             f"achievable distance is an integer multiple of eta."
         )
     return fr
@@ -127,8 +127,8 @@ class FeatureBlock:
 
     def cost_denominator(self):
         """Denominator of every achievable d_f for this block -- what
-        Remark 2's lcm is taken over. A zero-cost block (a numeric feature
-        with no span, which milp_lgn drops from the objective entirely)
+        the grid gap's lcm is taken over. A zero-cost block (a numeric feature
+        with no span, which lgn_milp drops from the objective entirely)
         contributes nothing."""
         if self.kind == NUMERIC:
             return 1 if self.step_cost == 0 else self.step_cost.denominator
@@ -137,17 +137,10 @@ class FeatureBlock:
 
 class FeatureLayout:
     """
-    Built from robustness/lgn_circuit.lgn_layout's (numeric_specs,
-    cat_specs) plus compute_feature_weights_lgn's weights and the
-    categorical switch cost gamma.
-
-    Deliberately mirrors the feasible set of robustness/milp_lgn.py, NOT of
-    the z3 backend: milp_lgn lets every categorical block reach any of its
-    one-hot positions, ignoring CatBitSpec.allowed_positions (see
-    lgn_circuit.lgn_layout's own docstring on that divergence). ClearLGN
-    reduces the MILP, so it must reason about the MILP's feasible set --
-    reasoning about the z3 one would produce fixings that are not
-    beta-valid for the model actually being solved.
+    Built from layout_adapter's (numeric_specs, cat_specs, weights) and
+    the categorical switch cost gamma. It describes the feasible set of the
+    MILP (verify/milp/lgn_milp.py), which ClearLGN reduces: every categorical
+    block can reach any of its one-hot positions.
     """
 
     def __init__(self, numeric_specs, cat_specs, weights, gamma):
@@ -156,7 +149,7 @@ class FeatureLayout:
             if feat.encoding != "thermometer":
                 raise ValueError(
                     f"ClearLGN requires a THERMOMETER-encoded checkpoint (same "
-                    f"restriction as milp_lgn.MilpSearch) -- numeric feature "
+                    f"restriction as the LGN MILP) -- numeric feature "
                     f"{feat.name!r} is {feat.encoding!r}"
                 )
             w = exact_fraction(weights[feat.name], what=f"weight[{feat.name!r}]")
@@ -189,7 +182,7 @@ class FeatureLayout:
             n_bits += b.width
         self.n_bits = n_bits
         # bit index -> ordinal of the feature block owning it. This IS the
-        # feature partition supp() is defined over (Definition 11).
+        # feature partition supp() is defined over (see clearlgn/static.py).
         self.bit_block = np.asarray(bit_block, dtype=np.int64)
 
     def __len__(self):
@@ -217,7 +210,8 @@ class FeatureLayout:
         return self.distance(self.levels_at(x0), self.levels_at(x), norm)
 
     def is_valid(self, x):
-        """Is this bit vector a valid encoding (the set X of Section 2)?"""
+        """Is this bit vector a valid encoding (monotone thermometers, exactly
+        one hot bit per categorical block)?"""
         x = np.asarray(x)
         if x.shape[-1] != self.n_bits:
             return False

@@ -129,7 +129,7 @@ def _from_npz(path: Path) -> Encoded:
 def prefetch(datasets=DATASETS, seeds=(0,), n_bins=DEFAULT_N_BINS) -> list[Path]:
     """Materialise every cache entry a job will need.
 
-    Run this on a login node before submitting: Alliance compute nodes have no
+    Run this on a login node before submitting: cluster compute nodes often have no
     outbound network, and while nothing here downloads anything, doing the
     parse once on shared storage keeps hundreds of array jobs from each
     re-parsing Adult.
@@ -146,12 +146,26 @@ def prefetch(datasets=DATASETS, seeds=(0,), n_bins=DEFAULT_N_BINS) -> list[Path]
 # per-family packaging
 # ---------------------------------------------------------------------------
 
+def validation_split(y, seed: int, fraction: float):
+    """(fit, val) row indices of a training split, stratified by class. Uses
+    its own generator, so no global random state is touched."""
+    rng = np.random.default_rng(seed)
+    val = np.sort(np.concatenate([
+        rng.permutation(rows)[:round(fraction * len(rows))]
+        for rows in (np.flatnonzero(y == c) for c in np.unique(y))]))
+    return np.setdiff1d(np.arange(len(y)), val), val
+
+
 def load_for_lgn(dataset: str, seed: int = 0, batch_size: int = 128,
-                 n_bins: int = DEFAULT_N_BINS, **_ignored):
+                 n_bins: int = DEFAULT_N_BINS, val_fraction: float = 0.0,
+                 **_ignored):
     """`(loaders, None, None, n_classes, in_dim)` -- difflogic's training shape.
 
     The trailing return values are None to match the signature the LGN
     training code already expects.
+
+    val_fraction > 0 holds out that share of the TRAINING split as
+    `loaders.val`; the test split is the same either way.
     """
     import torch
     from torch.utils.data import DataLoader, TensorDataset
@@ -160,13 +174,21 @@ def load_for_lgn(dataset: str, seed: int = 0, batch_size: int = 128,
     # Image datasets stay int8 in memory (CIFAR-10 is 50k x 9216 bits, 1.8 GB
     # as float32); the training loop casts each batch with .float().
     xdt = torch.int8 if dataset in images.DATASETS else torch.float32
-    tr = TensorDataset(torch.tensor(enc.X_train, dtype=xdt),
-                       torch.tensor(enc.y_train, dtype=torch.int64))
+    X_tr, y_tr, val = enc.X_train, enc.y_train, None
+    if val_fraction:
+        fit, held = validation_split(y_tr, seed, val_fraction)
+        val = DataLoader(
+            TensorDataset(torch.tensor(X_tr[held], dtype=xdt),
+                          torch.tensor(y_tr[held], dtype=torch.int64)),
+            batch_size=batch_size, shuffle=False)
+        X_tr, y_tr = X_tr[fit], y_tr[fit]
+    tr = TensorDataset(torch.tensor(X_tr, dtype=xdt),
+                       torch.tensor(y_tr, dtype=torch.int64))
     te = TensorDataset(torch.tensor(enc.X_test, dtype=xdt),
                        torch.tensor(enc.y_test, dtype=torch.int64))
     loaders = Loaders(
         train=DataLoader(tr, batch_size=batch_size, shuffle=True),
-        val=None,
+        val=val,
         test=DataLoader(te, batch_size=batch_size, shuffle=False))
     return loaders, None, None, enc.n_classes, enc.in_dim
 
@@ -196,57 +218,3 @@ def load_for_relu(dataset: str, seed: int = 0, n_bins: int = DEFAULT_N_BINS):
     return (Xtr.astype(np.float64), ytr,
             enc.X_test.astype(np.float64), enc.y_test,
             enc.n_classes, enc.in_dim)
-
-
-def load_for_trees(dataset: str, seed: int = 0, n_bins: int = DEFAULT_N_BINS,
-                   feature_encoding: str = "encoded"):
-    """Tree inputs.
-
-    `encoded` gives the same bits every other family sees -- the setting that
-    keeps the comparison homogeneous. `ordinal` gives one integer bucket index
-    per feature instead, which is what a tree would naturally consume and is
-    provided for the ablation; it is NOT the reported configuration, because a
-    tree splitting on bucket indices sees a different feature space than the
-    LGN and the MLP do.
-    """
-    enc = load_encoded(dataset, seed=seed, n_bins=n_bins)
-    if feature_encoding == "encoded":
-        return (enc.X_train.astype(np.float64), enc.y_train,
-                enc.X_test.astype(np.float64), enc.y_test)
-    if feature_encoding == "ordinal":
-        return (decode(enc.X_train, enc.specs).astype(np.float64), enc.y_train,
-                decode(enc.X_test, enc.specs).astype(np.float64), enc.y_test)
-    raise ValueError(f"feature_encoding must be 'encoded' or 'ordinal', "
-                     f"got {feature_encoding!r}")
-
-
-# ---------------------------------------------------------------------------
-# encode / decode over the shared layout
-# ---------------------------------------------------------------------------
-
-def decode(bits: np.ndarray, specs) -> np.ndarray:
-    """Bits -> one bucket/category index per block.
-
-    Thermometer levels are read as a popcount and one-hots as an argmax, which
-    is exactly how the verifier's witnesses are decoded; keeping the two in one
-    function is what stops them drifting.
-    """
-    bits = np.atleast_2d(np.asarray(bits))
-    out = np.empty((len(bits), len(specs)), dtype=np.int64)
-    for i, s in enumerate(specs):
-        seg = bits[:, s.start:s.stop]
-        out[:, i] = seg.sum(axis=1) if s.encoding == "thermometer" else seg.argmax(axis=1)
-    return out
-
-
-def encode(levels: np.ndarray, specs) -> np.ndarray:
-    levels = np.atleast_2d(np.asarray(levels))
-    in_dim = specs[-1].stop
-    out = np.zeros((len(levels), in_dim), dtype=np.int8)
-    for i, s in enumerate(specs):
-        v = levels[:, i]
-        if s.encoding == "thermometer":
-            out[:, s.start:s.stop] = (v[:, None] > np.arange(s.width)[None, :])
-        else:
-            out[np.arange(len(levels)), s.start + v] = 1
-    return out

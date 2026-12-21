@@ -1,7 +1,7 @@
 """
-PART 2.4 -- contraction bookkeeping. THE MAIN CORRECTNESS RISK.
+Contraction bookkeeping. THE MAIN CORRECTNESS RISK.
 
-When Theorem 8(b) certifies that a gate is a wire (z_g = z_a) or an inverter
+When gate fixing certifies that a gate is a wire (z_g = z_a) or an inverter
 (z_g = 1 - z_a), the gate disappears and every consumer of g must be rewired
 to a. Contractions CHAIN: a's own gate may itself have been contracted, and
 inverters flip polarity, so a chain of two inverters is the identity. Get
@@ -25,7 +25,7 @@ complemented constant, not to a dangling variable.
 Invariants, all asserted:
   * a node is only ever aliased to a node with a SMALLER id, so the
     parent forest points strictly backwards along the topological order and
-    cannot cycle (Algorithm 1 processes layers in order, and a gate is only
+    cannot cycle (the reduction processes layers in order, and a gate is only
     ever contracted onto one of its own predecessors);
   * a node is aliased at most once;
   * a root that is marked constant is never subsequently aliased.

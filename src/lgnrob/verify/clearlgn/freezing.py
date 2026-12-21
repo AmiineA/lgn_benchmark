@@ -1,10 +1,11 @@
 """
-PART 2.1 -- budget-induced input freezing (Lemma 5 / lem:freeze) and the
-isolated costs c_p(alpha) of Definition 13 for INPUT BITS.
+Budget-induced input freezing and the isolated costs c_p(alpha) of the INPUT
+BITS: c_p(alpha) is the smallest distance from x^0 of a valid input whose bit
+p equals alpha, and a bit whose flip costs more than the budget beta can be
+fixed to its value at x^0.
 
-Both are query-dependent: they use x^0. So, per Section 4.8, they are timed
-inside the per-instance budget, never amortized (only clearlgn/static.py is
-amortizable).
+Both are query-dependent: they use x^0. So they are timed inside the
+per-instance budget, never amortized (only clearlgn/static.py is amortizable).
 
 Two layers, split so the loop does not recompute what does not change:
 
@@ -15,9 +16,9 @@ Two layers, split so the loop does not recompute what does not change:
   freeze(...)  -- depends additionally on beta. The certified domains D_p
                   and the fixed-bit map.
 
-Lemma 5 is not transcribed
-==========================
-The paper's rule, in ITS 1-based bit convention, is: with
+The freezing formula is not transcribed
+=======================================
+Stated in a 1-based bit convention, the rule is: with
 rho_f = floor(beta (k_f - 1)), fix t_{f,i} = 0 for i > v0 + rho and
 t_{f,i} = 1 for i <= v0 - rho. This repository indexes thermometer bits from
 0 (see clearlgn/layout.py's note), so a direct transcription is one
@@ -27,21 +28,19 @@ Instead, freezing is DERIVED from the isolated costs:
 
     D_p = { alpha : c_p(alpha) <= beta },     and a bit is frozen iff |D_p| = 1
 
-which is Corollary 15's own definition of the certified domain, and which
-Definition 13 makes automatic (c_p(z_p(x^0)) = 0 <= beta always, so the
-origin value is always in D_p and the domain is never empty). The two agree
--- tests/test_clearlgn_freezing.py checks this one against the literal
-Lemma 5 formula, independently implemented, over every (k_f, v0, beta)
-combination in range.
+which is the certified domain the pair test uses, and which is never empty
+(c_p(z_p(x^0)) = 0 <= beta always, so the origin value is always in D_p). The
+two agree -- tests/test_clearlgn_units.py checks this one against the
+formula above, independently implemented (`frozen_bits_by_formula`), over
+every (k_f, v0, beta) combination in range.
 
-The costs are closed-form O(1) per bit, as Remark 16 says they are for
-layer 1. `isolated_cost_bruteforce` below recomputes the same quantity as a
-minimum over the block's levels straight from Definition 13; the two are
-cross-checked in the tests.
+The costs are closed-form, O(1) per bit. `isolated_cost_bruteforce` below
+recomputes the same quantity as a minimum over the block's levels, straight
+from the definition; the two are cross-checked in the tests.
 
-Norms: Lemma 5 holds identically under L1 and Linf (its proof derives
-d_f <= beta from both), so nothing in this module takes a norm argument.
-The norm first matters in Corollary 15, i.e. in clearlgn/reduce.py.
+Norms: freezing holds identically under L1 and Linf (both bound the cost of
+a single block by the total, d_f <= beta), so nothing in this module takes a
+norm argument. The norm first matters in the pair test, in clearlgn/reduce.py.
 """
 
 from dataclasses import dataclass
@@ -73,10 +72,10 @@ def isolated_cost(block, v0, local_bit, alpha):
     c_p(alpha) for the input bit at local index `local_bit` of `block`, whose
     feature sits at level `v0` in x^0. Closed form, O(1).
 
-    By Lemma 10 (block splicing) the minimizer may be taken to agree with
-    x^0 outside this block -- the other blocks then contribute 0 to a sum
-    and nothing to a max -- so this single-block minimum IS the global
-    minimum of Definition 13, under both norms.
+    The minimizer may be taken to agree with x^0 outside this block (blocks
+    can be spliced independently) -- the other blocks then contribute 0 to a
+    sum and nothing to a max -- so this single-block minimum IS the global
+    minimum, under both norms.
 
     Returns a Fraction, or INF if no valid level of the block gives the bit
     the value `alpha`.
@@ -104,7 +103,7 @@ def isolated_cost(block, v0, local_bit, alpha):
 
 
 def isolated_cost_bruteforce(block, v0, local_bit, alpha):
-    """Definition 13 evaluated literally -- the minimum of d_f over the
+    """The definition evaluated literally -- the minimum of d_f over the
     block's valid levels achieving the bit value. Only used to cross-check
     `isolated_cost` in the tests; O(n_levels) rather than O(1)."""
     best = INF
@@ -118,7 +117,7 @@ def isolated_cost_bruteforce(block, v0, local_bit, alpha):
 
 @dataclass
 class OriginCosts:
-    """Per-instance, budget-INDEPENDENT: everything Lemma 5 needs about x^0."""
+    """Per-instance, budget-INDEPENDENT: everything freezing needs about x^0."""
     layout: object
     levels0: tuple                # per block: origin level v^0_f / c^0_f
     z0: np.ndarray                # (n_bits,) the origin's bit values
@@ -139,7 +138,7 @@ def origin_costs(layout, x0):
         raise ValueError(f"x0 has {x0.shape[-1]} bits, layout has {layout.n_bits}")
     if not layout.is_valid(x0):
         raise ValueError(
-            "x^0 is not a valid encoding (Section 2's set X): every result "
+            "x^0 is not a valid encoding: every result "
             "downstream assumes d(x^0, x^0) = 0 and x^0 in R^0(beta) for every "
             "beta >= 0, which is false for an invalid origin"
         )
@@ -155,7 +154,7 @@ def origin_costs(layout, x0):
             c0 = isolated_cost(block, v0, i, 0)
             c1 = isolated_cost(block, v0, i, 1)
             assert (c0 == 0) if v == 0 else (c1 == 0), (
-                "c_p(z_p(x^0)) must be 0 by Definition 13 (take x = x^0)"
+                "c_p(z_p(x^0)) must be 0 (take x = x^0)"
             )
             cost0.append(c0)
             cost1.append(c1)
@@ -172,7 +171,7 @@ def origin_costs(layout, x0):
 
 @dataclass
 class Freezing:
-    """Lemma 5 applied at a specific budget."""
+    """Input freezing at a specific budget."""
     beta: object                  # Fraction, or INF for "no budget"
     frozen: dict                  # bit -> fixed value
     domains: tuple                # bit -> frozenset, the certified domain D_p
@@ -190,7 +189,7 @@ def freeze(origin, beta):
     fixed-bit map, for budget `beta` (a Fraction, or INF meaning "no budget",
     in which case nothing freezes).
 
-    Monotone in beta by construction, which is Remark 12: a smaller beta can
+    Monotone in beta by construction: a smaller beta can
     only shrink each D_p, so nothing certified at a larger budget is ever
     discarded. clearlgn/loop.py asserts this across iterations.
     """
@@ -216,7 +215,7 @@ def freeze(origin, beta):
     for block in layout.blocks:
         if block.kind == NUMERIC:
             if block.step_cost == 0 or is_inf(beta):
-                # step_cost == 0: free to move at any budget -- milp_lgn drops
+                # step_cost == 0: free to move at any budget -- lgn_milp drops
                 # zero-weight features from the objective, so they cost nothing.
                 rho.append(block.n_levels - 1)
             else:
@@ -233,16 +232,15 @@ def freeze(origin, beta):
     )
 
 
-def lemma5_frozen_bits(layout, levels0, beta):
+def frozen_bits_by_formula(layout, levels0, beta):
     """
-    Lemma 5 transcribed LITERALLY from the paper (translated into repo bit
-    indices, see clearlgn/layout.py) -- the independent implementation
-    tests/test_clearlgn_freezing.py checks `freeze` against. Not used in
-    production: `freeze` derives the same map from the isolated costs, which
-    is what Corollary 15 actually needs.
+    The freezing rule as a closed formula (in repo bit indices, see
+    clearlgn/layout.py) -- the independent implementation the tests check
+    `freeze` against. Not used in production: `freeze` derives the same map
+    from the isolated costs, which is what the pair test actually needs.
 
         numeric f:  rho_f = floor(beta (k_f - 1))
-                    paper: fix t_{f,i} = 0 for i > v0 + rho, = 1 for i <= v0 - rho
+                    1-based: fix t_{f,i} = 0 for i > v0 + rho, = 1 for i <= v0 - rho
                     repo:  fix bits[i] = 0 for i >= v0 + rho, = 1 for i <  v0 - rho
         categorical: if gamma > beta, fix the entire one-hot block to x^0.
     """
@@ -267,7 +265,7 @@ def lemma5_frozen_bits(layout, levels0, beta):
 
 def predicted_freeze_fraction(origin, beta):
     """
-    What fraction of input bits Lemma 5 will freeze at budget `beta` -- WITHOUT
+    What fraction of input bits will be frozen at budget `beta` -- WITHOUT
     running the reduction.
 
     This is the whole reduction's leading indicator, and it is available in
@@ -277,9 +275,9 @@ def predicted_freeze_fraction(origin, beta):
     cached on the OriginCosts.
 
     Why it predicts the rest: freezing is what makes the certified domains
-    singletons, and singleton domains are what let Theorem 8 fire. When
+    singletons, and singleton domains are what let gate fixing fire. When
     rho_f = floor(beta / w_f) reaches the bit count on every feature, nothing
-    freezes, every domain is {0,1}, and the only gates Theorem 8 can still
+    freezes, every domain is {0,1}, and the only gates fixing can still
     eliminate are the ones that were structurally degenerate anyway -- which
     Gurobi's own presolve would find. Measured across 4200 instances: below
     ~0.6 of an r* unit the reduction eliminates >80% of gates, above it ~50%,

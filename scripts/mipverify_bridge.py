@@ -23,26 +23,19 @@ from pathlib import Path
 
 import numpy as np
 
+from audit_common import Contended
+from lgnrob.models.relu import relu_classes, relu_forward
+
 REPO = Path(__file__).resolve().parent.parent
 RUNNER = REPO / "scripts" / "mipverify_runner.jl"
 PROJECT_ENV = Path(os.environ.get("MIPVERIFY_ENV", REPO / "external" / "mipverify_env"))
 JULIA = os.environ.get("JULIA", "julia")
 
 
-def _forward(coefs, inter, x):
-    a = np.asarray(x, dtype=np.float64)
-    for W, b in zip(coefs[:-1], inter[:-1]):
-        a = np.maximum(a @ W + b, 0.0)
-    return a @ coefs[-1] + inter[-1]
-
-
-def _classify(out):
-    out = np.atleast_1d(out)
-    return int(out[0] > 0) if out.size == 1 else int(np.argmax(out))
-
-
 def _run_julia(job, cap):
-    """One Julia process on job's points; returns (results, proc or None if killed)."""
+    """One Julia process on job's points; returns (results, proc or None if
+    killed). Raises Contended if it was killed before it started on a point:
+    Julia's own start-up filled the cap, which says nothing about the point."""
     with tempfile.TemporaryDirectory() as td:
         jp, rp = Path(td) / "job.json", Path(td) / "out.json"
         jp.write_text(json.dumps(job))
@@ -52,14 +45,24 @@ def _run_julia(job, cap):
                                   timeout=cap)
         except subprocess.TimeoutExpired:
             proc = None
-        res = json.loads(rp.read_text())["results"] if rp.is_file() else []
+        try:
+            res = json.loads(rp.read_text())["results"] if rp.is_file() else []
+        except json.JSONDecodeError:
+            # Killed at the cap while writing its result file: the file is
+            # empty or cut short, which means no result, as for no file.
+            if proc is not None:
+                raise
+            res = []
+        if proc is None and not Path(f"{rp}.started").is_file():
+            raise Contended(f"Julia did not finish starting within {cap:.0f}s")
     return res, proc
 
 
 def solve_points(weights_npz, coefs, inter, model_id, points, time_limit,
-                 tightening="lp", tightening_time_limit=20.0, margin=1e-6,
-                 point_cap=None, log=print):
+                 feasibility_tol=1e-9, tightening="lp", tightening_time_limit=20.0,
+                 margin=1e-6, point_cap=None, log=print):
     """points: [{"idx", "x", "pred", "target" (None = untargeted)}].
+    feasibility_tol: Gurobi FeasibilityTol of the main MIP.
 
     point_cap (seconds, default env MIPVERIFY_POINT_CAP or 600): total wall
     time per point, bound tightening included. MIPVerify only limits each
@@ -77,7 +80,8 @@ def solve_points(weights_npz, coefs, inter, model_id, points, time_limit,
     out = []
     for p in points:
         job = {"weights": str(weights_npz), "model_id": model_id,
-               "time_limit": time_limit, "tightening": tightening,
+               "time_limit": time_limit, "feasibility_tol": feasibility_tol,
+               "tightening": tightening,
                "tightening_time_limit": tightening_time_limit, "margin": margin,
                "points": [{"idx": int(p["idx"]), "x": np.asarray(p["x"], float).tolist(),
                            "pred": int(p["pred"]),
@@ -114,7 +118,7 @@ def solve_points(weights_npz, coefs, inter, model_id, points, time_limit,
             x = np.asarray(p["x"], dtype=np.float64)
             if w.min() < -1e-7 or w.max() > 1 + 1e-7:
                 raise AssertionError(f"idx={r['idx']}: witness leaves [0,1]")
-            got = _classify(_forward(coefs, inter, w))
+            got = int(relu_classes(relu_forward(coefs, inter, w[None]))[0])
             ok = got == p["target"] if p["target"] is not None else got != p["pred"]
             if not ok:
                 raise AssertionError(f"idx={r['idx']}: witness classified {got}")

@@ -6,6 +6,12 @@ dataset, since the report carries one table per dataset.
     python scripts/aggregate_robustness.py                 # every family
     python scripts/aggregate_robustness.py --family lgn
     python scripts/aggregate_robustness.py --csv           # also write per-dataset CSVs
+    LGNROB_ROBUSTNESS_DIR=results/robustness_final python scripts/aggregate_robustness.py
+
+Every seed's file is read, and each model's points are pooled over its seeds
+(the `seeds` column says how many). For the paper's per-seed means use
+tables_10seeds.py; this script is the quick per-dataset overview and the
+correctness check.
 
 THREE FAMILIES, ONE UNIT. LGN (two exact methods, three sizes), ReLU (three
 sizes) and the tree learners (decision tree, random forest, XGBoost) all report:
@@ -17,8 +23,8 @@ sizes) and the tree learners (decision tree, random forest, XGBoost) all report:
 
   AUDITABILITY  the wall-clock cost of CERTIFYING one point (`pipeline_s`:
                 attack/build/solve, measurement scaffolding excluded). Smaller
-                is better. The backends differ (LGN's own solver and Gurobi for
-                LGN, Gurobi MILP for ReLU, OCEAN's CP for the ensembles, leaf-box
+                is better. The backends differ (ClearLGN or the plain MILP for
+                LGN, OMLT's MILP for ReLU, OCEAN's MILP for the ensembles, leaf-box
                 enumeration for a single tree), so this column is "what it costs
                 to certify one point with the method that fits that model", not a
                 like-for-like solver race.
@@ -35,7 +41,8 @@ hyperparameters -- so the report captions can quote them without digging into
 the raw files.
 
 AGREEMENT IS CHECKED, NOT ASSUMED. The two LGN methods solve the same problem
-exactly, so on every shared point they must return the same r*. This is verified
+exactly, so on every point both solved exactly (same seed, same test index)
+they must return the same r*. This is verified
 before any speedup is printed, and the speedup is suppressed for a size where it
 fails: a ClearLGN that is faster because it answered a different question is not
 faster.
@@ -50,8 +57,9 @@ from pathlib import Path
 
 import numpy as np
 
+from bench_results import ROOT, exact
+
 REPO = Path(__file__).resolve().parent.parent
-ROOT = REPO / "results" / "robustness"
 SEL = REPO / "results" / "selected_models" / "trees"
 
 # Display order within a dataset block. LGN/ReLU sizes first (small->large),
@@ -99,8 +107,10 @@ def _normalise(d: dict, fam: str) -> dict:
 
 
 def load(family: str) -> dict:
+    """(dataset, family, size, method) -> the first seed's file header, with
+    `seeds` = {seed: points} over every seed found."""
     # Only the known families, never "every directory found here": an archived
-    # or scratch copy dropped under results/robustness/ would otherwise be
+    # or scratch copy dropped under the results root would otherwise be
     # loaded as if it were a family and fail on the first key it lacks.
     families = ([p.name for p in sorted(ROOT.iterdir())
                  if p.is_dir() and p.name in FAMILY_ORDER]
@@ -108,10 +118,14 @@ def load(family: str) -> dict:
     out = {}
     for fam in families:
         for f in sorted((ROOT / fam).glob("*.json")):
-            if f.name.endswith(".tmp") or f.name.startswith("summary"):
+            if f.name.startswith("summary"):
                 continue
             d = _normalise(json.loads(f.read_text()), fam)
-            out[(d["dataset"], fam, d["size"], d["method_"])] = d
+            seed = d.get("model_seed", d.get("seed", 0))
+            g = out.setdefault((d["dataset"], fam, d["size"], d["method_"]),
+                               {**{k: v for k, v in d.items() if k != "points"},
+                                "seeds": {}})
+            g["seeds"][seed] = d["points"]
     return out
 
 
@@ -144,36 +158,45 @@ def dataset_config(rows_data: list) -> dict:
 
 
 def summarise(d: dict) -> dict:
-    pts = d["points"]
-    dist = [p["distance"] for p in pts if not p.get("robust")]
+    """Quantiles over the points of every seed. r* is taken over the points
+    solved exactly and not robust outright."""
+    pts = [p for P in d["seeds"].values() for p in P]
+    dist = [p["distance"] for p in pts if exact(p) and not p.get("robust")]
     return {
         "dataset": d["dataset"], "family": d["family"], "size": d["size"],
         "method": d["method_"], "disp": d["disp"],
         "n_gates": d.get("n_gates") or d.get("n_nodes"),
+        "n_seeds": len(d["seeds"]),
         "n_points": len(pts),
         "n_robust": sum(1 for p in pts if p.get("robust")),
-        "n_timeout": sum(1 for p in pts if not p.get("exact", True)),
+        "n_timeout": sum(1 for p in pts if not exact(p)),
         "robustness": quantiles(dist),
         "auditability_s": quantiles([p.get("pipeline_s") for p in pts]),
     }
 
 
-def check_agreement(data) -> dict:
-    """Exact r* must match between the two LGN methods on every shared point."""
-    bad = {}
-    for key in list(data):
-        ds, fam, size, m = key
-        if fam != "lgn" or m != "milp":
+def _by_point(d: dict, field: str) -> dict:
+    """(seed, test_index) -> field, over every seed of a model."""
+    return {(s, p["test_index"]): p.get(field)
+            for s, P in d["seeds"].items() for p in P}
+
+
+def check_agreement(data) -> tuple[dict, int]:
+    """Exact r* must match between the two LGN methods on every point both
+    solved exactly. Returns ({(dataset, size): n disagreeing}, n compared)."""
+    bad, n_compared = {}, 0
+    for (ds, fam, size, m), d in data.items():
+        if fam != "lgn" or m != "milp" or (ds, fam, size, "clearlgn") not in data:
             continue
-        other = data.get((ds, fam, size, "clearlgn"))
-        if other is None:
-            continue
-        a = {p["test_index"]: p["r_star"] for p in data[key]["points"]}
-        b = {p["test_index"]: p["r_star"] for p in other["points"]}
-        n = [i for i in set(a) & set(b) if a[i] != b[i]]
+        other = data[(ds, fam, size, "clearlgn")]
+        ex_a, ex_b = _by_point(d, "exact"), _by_point(other, "exact")
+        a, b = _by_point(d, "r_star"), _by_point(other, "r_star")
+        shared = [k for k in set(a) & set(b) if ex_a[k] and ex_b[k]]
+        n_compared += len(shared)
+        n = sum(a[k] != b[k] for k in shared)
         if n:
-            bad[(ds, size)] = len(n)
-    return bad
+            bad[(ds, size)] = n
+    return bad, n_compared
 
 
 def _sort_key(r: dict):
@@ -220,12 +243,14 @@ def main(argv=None) -> int:
         print(f"no results under {ROOT}")
         return 1
 
-    bad = check_agreement(data)
+    bad, n_compared = check_agreement(data)
     if bad:
         print("EXACT r* DISAGREEMENT -- speedups suppressed for:")
         for k, v in bad.items():
             print(f"   {k[0]} / {k[1]}: {v} points")
         print()
+    else:
+        print(f"MILP and ClearLGN agree on all {n_compared} points both solved exactly")
 
     by_ds = {}
     for d in data.values():
@@ -238,18 +263,19 @@ def main(argv=None) -> int:
         rows = sorted((summarise(d) for d in recs), key=_sort_key)
         n = rows[0]["n_points"]
 
-        print(f"\n=== {ds}  ({n} points attacked) ===")
+        print(f"\n=== {ds}  ({n} points attacked over {rows[0]['n_seeds']} seeds) ===")
         print_config(cfg)
-        print(f"  {'model':<16}{'method':<10}{'robust':>7}"
+        print(f"  {'model':<16}{'method':<10}{'seeds':>6}{'robust':>7}{'t/o':>5}"
               f"{'  r* mean':>10}{'median':>9}{'p25':>9}{'p75':>9}"
               f"{'  audit(s) mean':>16}{'median':>9}{'p25':>9}{'p75':>9}")
         for r in rows:
             rb, a = r["robustness"], r["auditability_s"]
             if not rb.get("n"):
-                print(f"  {r['disp']:<16}{r['method']:<10}"
-                      f"{r['n_robust']:>7}  (all points robust; r* undefined)")
+                print(f"  {r['disp']:<16}{r['method']:<10}{r['n_seeds']:>6}"
+                      f"{r['n_robust']:>7}{r['n_timeout']:>5}  (no exact r*)")
                 continue
-            print(f"  {r['disp']:<16}{r['method']:<10}{r['n_robust']:>7}"
+            print(f"  {r['disp']:<16}{r['method']:<10}{r['n_seeds']:>6}"
+                  f"{r['n_robust']:>7}{r['n_timeout']:>5}"
                   f"{rb['mean']:>10.4f}{rb['median']:>9.4f}"
                   f"{rb['p25']:>9.4f}{rb['p75']:>9.4f}"
                   f"{a['mean']:>16.4f}{a['median']:>9.4f}"
@@ -262,8 +288,7 @@ def main(argv=None) -> int:
             c = data.get((ds, "lgn", sz, "clearlgn"))
             if not (m and c) or (ds, sz) in bad:
                 continue
-            am = {p["test_index"]: p.get("pipeline_s") for p in m["points"]}
-            ac = {p["test_index"]: p.get("pipeline_s") for p in c["points"]}
+            am, ac = _by_point(m, "pipeline_s"), _by_point(c, "pipeline_s")
             ratios = [am[i] / ac[i] for i in set(am) & set(ac) if am[i] and ac[i]]
             if ratios:
                 q = quantiles(ratios)
@@ -277,13 +302,14 @@ def main(argv=None) -> int:
             cp = ROOT / f"summary_{ds}.csv"
             with cp.open("w", newline="") as fh:
                 w = csv.writer(fh)
-                w.writerow(["model", "method", "n_robust",
+                w.writerow(["model", "method", "n_seeds", "n_points", "n_robust", "n_timeout",
                             "r_mean", "r_median", "r_p25", "r_p75",
                             "audit_mean", "audit_median", "audit_p25", "audit_p75",
                             "n_gates_or_nodes"])
                 for r in rows:
                     rb, a = r["robustness"], r["auditability_s"]
-                    w.writerow([r["disp"], r["method"], r["n_robust"],
+                    w.writerow([r["disp"], r["method"], r["n_seeds"], r["n_points"],
+                                r["n_robust"], r["n_timeout"],
                                 rb.get("mean"), rb.get("median"), rb.get("p25"), rb.get("p75"),
                                 a.get("mean"), a.get("median"), a.get("p25"), a.get("p75"),
                                 r["n_gates"]])

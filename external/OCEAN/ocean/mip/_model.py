@@ -22,7 +22,7 @@ from ._typing import Objective
 from ._variables import FeatureVar, TreeVar
 
 
-# PATCH (lgn-robustness): a one-hot switch flips TWO dummies, so upstream's
+# PATCH (this project): a one-hot switch flips TWO dummies, so upstream's
 # divisor of 2 charges 1.0 per categorical change. This project's shared
 # metric charges 0.5 -- half a full-range numeric traversal -- and the LGN
 # MILP and the ReLU objective both already implement that. Moving OCEAN is a
@@ -338,7 +338,7 @@ class Model(BaseModel, FeatureManager, TreeManager, GarbageManager):
         names = self.mapper.names
         is_ohe = [self.mapper[name].is_one_hot_encoded for name in names]
         variables = map(self.vget, range(self.n_columns))
-        # PATCH (lgn-robustness): per-block distance weights, mirroring the
+        # PATCH (this project): per-block distance weights, mirroring the
         # same lookup in cp/_model.py. `mapper.names` is per-COLUMN (a one-hot
         # block repeats its name once per dummy), so it aligns 1:1 with the
         # variables and the query coordinates. Ordered blocks carry

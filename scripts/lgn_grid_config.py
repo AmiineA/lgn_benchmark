@@ -1,6 +1,6 @@
 """
-The LGN tau grid, as data -- one deterministic combo list per dataset, mirrors
-lgn_benchmark's grid_search/tau_rule_config.py so a task-id decodes to the
+The LGN tau grid, as data -- one deterministic combo list per dataset, so a
+task-id decodes to the
 same combo across submissions and resumes.
 
 Sizes are NOT searched (see scripts/sizes.py): l = 5 fixed, k = in_dim,
@@ -33,11 +33,11 @@ def n_train_of(dataset: str) -> int:
     return len(load_encoded(dataset, seed=0).X_train)
 
 
-def train_cfg(dataset: str) -> dict:
+def train_cfg(dataset: str, val_fraction: float = 0.0) -> dict:
     """Iteration budget scales with the dataset, not a fixed constant --
-    otherwise adult (36177 rows) and students (316) would train for the same
-    number of steps despite a 100x difference in epoch size."""
-    n_train = n_train_of(dataset)
+    otherwise adult (36177 rows) and german_credit (800) would train for the
+    same number of steps despite a 45x difference in epoch size."""
+    n_train = round(n_train_of(dataset) * (1 - val_fraction))
     num_iterations = math.ceil(n_train / BATCH_SIZE) * EPOCHS
     return {"num_iterations": num_iterations, "batch_size": BATCH_SIZE,
             "eval_freq": max(num_iterations // 5, 1)}
@@ -71,7 +71,8 @@ def _validate_ks():
     check, and each cost a full submit/queue/fail cycle:
 
       * GroupSum asserts `x.shape[-1] % C == 0` at the first forward pass, not
-        at construction. students/small = 79 (odd) died with
+        at construction. A small rung of 79 (odd; Students, a dataset since
+        dropped) died with
         AssertionError: (torch.Size([128, 79]), 2).
       * 'unique' connections give each gate a distinct input PAIR, so a layer
         cannot hold more than C(in_dim, 2) gates. compas/large = 72 died with

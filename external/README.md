@@ -4,15 +4,16 @@
 
 <https://github.com/vidalt/OCEAN>, pinned at tag **v2.0.7**, commit `b36f306`
 (2026-04-20). `.git` removed; the tree is vendored verbatim otherwise, except
-for this change:
+for these changes, marked `PATCH (this project)` in the code:
 
+- `ocean/{mip,cp,maxsat}/_model.py`: the distance is ours (0.5 per categorical
+  switch, per-feature weights);
 - `ocean/__init__.py` imports the MaxSAT backend only when `python-sat` is
-  installed (`MaxSATExplainer` is `None` otherwise). Alliance clusters have no
-  usable `python-sat` wheel, and our runs only use the MIP explainer, whose
-  code is unchanged.
+  installed (`MaxSATExplainer` is `None` otherwise). Our cluster has no
+  usable `python-sat` wheel, and our runs only use the MIP explainer.
 
 Parmentier & Vidal, *Optimal Counterfactual Explanations in Tree Ensembles*,
-ICML 2021, plus the CP and MaxSAT backends added since. The paradigm study
+2021, plus the CP and MaxSAT backends added since. The paradigm study
 that motivates the backend choice is Forel et al., *Optimal Counterfactual
 Search in Tree Ensembles: A Study Across Modeling and Solution Paradigms*
 (arXiv:2605.06561).

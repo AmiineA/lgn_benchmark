@@ -1,21 +1,27 @@
 """
-PARTS 2.2-2.4 -- the reduction itself: certified domains, surviving pair
-sets, Theorem 8's gate fixing and contraction.
+The reduction itself: certified domains, surviving pair sets, gate fixing
+and contraction.
+
+Gate fixing, in one line: if every corner (z_a, z_b) a gate g can still see
+within the budget maps to the same output, g is a constant; if the output
+always equals (or negates) one input, g is a wire (or an inverter) and is
+contracted onto it. Done on an over-approximation of the reachable corners,
+this never changes the optimum when r* <= beta.
 
 One forward sweep over layers. At layer ell, every gate's two predecessors
 already carry a certified domain, so forming P_g and classifying the gate is
 O(1) per gate (four table lookups), and the number of candidate pairs is
-sum_ell |L_{ell+1}| = O(G) -- the cost claimed in Section 4.8. No scoring
-heuristic picks candidates: Proposition 12 (prop:arity) says the pairs worth
-certifying are exactly the wiring-induced ones.
+sum_ell |L_{ell+1}| = O(G). No scoring heuristic picks candidates: a gate
+has two inputs, so the only pairs worth certifying are the wiring-induced
+ones.
 
 How P_g is formed
 =================
 LAYER 1 -- both predecessors are input bits, so the isolated costs
-c_p(alpha) are available in O(1) straight off Lemma 5
-(clearlgn/freezing.isolated_cost). When the predecessors' SUPPORTS are
-disjoint, Proposition 14 applies and Corollary 15 gives the EXACT pair set
-from two scalar comparisons:
+c_p(alpha) are available in O(1) (clearlgn/freezing.isolated_cost). When the
+predecessors' SUPPORTS are disjoint, the two bits can be set independently
+(splice the two feature blocks), and the EXACT pair set follows from two
+scalar comparisons:
 
     Linf : Pi_g = D_a x D_b, unconditionally.
     L1   : Pi_g = D_a x D_b, EXCEPT when ell_a <= beta, ell_b <= beta and
@@ -24,24 +30,22 @@ from two scalar comparisons:
 
 That L1 exception is not an edge case to be skipped: it is an EXTRA
 certified exclusion that the box test cannot see (both bits are individually
-free, so the box is the full square), and Theorem 8 can then turn the gate
+free, so the box is the full square), and gate fixing can then turn the gate
 into a wire or a constant where it otherwise would have survived. It fires
 whenever two cheap-but-not-that-cheap bits from different features feed the
 same gate, which on a real layer 1 is common.
 
 When the supports are NOT disjoint -- the two bits belong to the SAME
-feature block -- Proposition 14's hypothesis fails and the box test is used.
-This is the case the paper's counterexample is about: two bits of one
+feature block -- splicing does not apply and the box test is used. Two bits of one
 thermometer block have disjoint CONES but are coupled through v_f, so
 splicing them independently is invalid. clearlgn/static.supports_disjoint is
 the only test used here; cones are never consulted for this purpose.
 
 LAYERS >= 2 -- the box test only, P_g = D_a x D_b from the certified
-domains, as scoped. Proposition 14 would need bounds on c_p(alpha) for
+domains, as scoped. The exact pair test would need bounds on c_p(alpha) for
 GATES, which is itself a minimal-distance problem on the subcircuit feeding
-p (Remark 16) and is out of scope for this pass. Omitting it only RETAINS
-corners, which weakens the reduction and can never make it unsound
-(Remark 16's last paragraph).
+p, and is out of scope. Omitting it only RETAINS corners, which weakens the
+reduction and can never make it unsound.
 
 Same-root refinement (flagged)
 ==============================
@@ -58,7 +62,7 @@ double-inversion chain feeding both inputs of a gate fails to collapse.
 Soundness direction, stated once
 ================================
 P_g is defined as the set of corners NOT certified infeasible, so it always
-OVER-approximates the true reachable set Pi_g, and Theorem 8 needs only
+OVER-approximates the true reachable set Pi_g, and gate fixing needs only
 P_g superset-of Pi_g. Every branch below therefore errs by KEEPING corners.
 Failing to exclude weakens the reduction; it can never make it unsound.
 """
@@ -71,7 +75,7 @@ from fractions import Fraction
 import numpy as np
 
 from lgnrob.verify.gate_truth_table import (
-    classify_gate, image, CONST, WIRE_A, INV_A, WIRE_B, INV_B, SURVIVES,
+    classify_gate, image, CONST, WIRE_A, INV_A, WIRE_B, INV_B,
 )
 from lgnrob.verify.clearlgn.freezing import freeze, reachable, is_inf
 from lgnrob.verify.clearlgn.parity_uf import ParityUnionFind
@@ -81,19 +85,20 @@ BOTH = frozenset((0, 1))
 
 class PairSetOracle:
     """
-    Extension point for the escalation levels of Lemma 7 that this pass does
-    NOT implement.
+    Extension point for the stronger certificates this module does NOT
+    implement.
 
-    Lemma 7 answers the certification query Q_ell(p = alpha, q = alpha') at
-    three increasing levels of effort, and ANY negative answer is a valid
+    The certification query Q_ell(p = alpha, q = alpha') ("can p and q take
+    these values together within the budget?") can be answered at three
+    increasing levels of effort, and ANY negative answer is a valid
     certificate:
 
       1. box test                    -- O(1), implemented (`_box_pairs`)
       2. LP relaxation of S_ell(beta) -- NOT implemented
       3. S_ell(beta) as an integer program -- NOT implemented
 
-    plus Proposition 14 at layers >= 2, which needs lower bounds on
-    c_p(alpha) for gates (Remark 16) -- also NOT implemented.
+    plus the exact pair test at layers >= 2, which needs lower bounds on
+    c_p(alpha) for gates -- also NOT implemented.
 
     To add one: implement `exclude(gatenet, layer, gate_index, a, b, pairs,
     ctx)` returning a possibly-smaller subset of `pairs`, and pass an
@@ -115,7 +120,7 @@ class Reduction:
     """The per-instance result handed to the model builder."""
     beta: object
     norm: str
-    frozen_bits: dict                 # input bit -> fixed value (Lemma 5)
+    frozen_bits: dict                 # input bit -> fixed value (input freezing)
     uf: ParityUnionFind
 
     # `gate_verdict` (node -> verdict tuple) and `domains` (node -> frozenset)
@@ -130,7 +135,7 @@ class Reduction:
 
     # The same verdicts as flat numpy arrays over GATE INDEX, so a consumer
     # never has to walk the dict gate by gate in Python. This is what lets
-    # milp_lgn build the whole reduced constraint matrix with vectorized
+    # lgn_milp build the whole reduced constraint matrix with vectorized
     # gathers instead of a per-gate loop -- and it is only possible because
     # `alias_root` is a fully RESOLVED root (never itself an alias), so the
     # gather has no sequential dependency to unroll.
@@ -144,7 +149,7 @@ class Reduction:
     n_contracted_gates: int = 0
     n_dead_gates: int = 0
     per_layer: tuple = ()             # per layer: dict of counts
-    n_l1_pair_exclusions: int = 0     # Corollary 15(b) double-flip removals
+    n_l1_pair_exclusions: int = 0     # L1 double-flip removals
     n_same_root_refinements: int = 0
     certificates_by_source: dict = field(default_factory=dict)
     reduce_time_s: float = 0.0
@@ -245,7 +250,7 @@ def reduce_network_reference(gatenet, layout, static, origin, beta, norm,
     One reduction pass at budget `beta` (a Fraction, or freezing.INF for "no
     budget", which reduces nothing and reproduces the unreduced model).
 
-    The ablation flags map onto the ladder of Section 5:
+    The ablation flags map onto the ladder (clearlgn/loop.py):
       use_freezing=False, use_gate_fixing=False   -> rung 1 (base model)
       use_freezing=True,  use_gate_fixing=False   -> rung 2 (+ freezing)
       use_gate_fixing=True, use_layer1_pair_test=False -> rung 3 (+ box test)
@@ -333,11 +338,11 @@ def reduce_network_reference(gatenet, layout, static, origin, beta, norm,
                     n_same_root += 1
                     sources["same_root"] += 1
 
-            # Corollary 15's L1 double-flip exclusion, at layer 1 only.
+            # The L1 double-flip exclusion, at layer 1 only.
             if (use_layer1_pair_test and layer == 1 and norm == "l1"
                     and not is_inf(beta) and a < n_inputs and b < n_inputs
                     and static.supports_disjoint(a, b)):
-                excluded = _corollary15_l1_exclusion(origin, beta, a, b, pairs)
+                excluded = _l1_double_flip_exclusion(origin, beta, a, b, pairs)
                 if excluded is not None:
                     pairs = excluded
                     n_l1_excl += 1
@@ -348,7 +353,7 @@ def reduce_network_reference(gatenet, layout, static, origin, beta, norm,
                 pairs = tuple(oracle.exclude(ctx, layer, gi, a, b, pairs))
                 assert set(pairs) <= set(before), (
                     f"pair-set oracle {oracle.name!r} ADDED corners; an oracle may "
-                    f"only certify exclusions (Lemma 7), never re-admit"
+                    f"only certify exclusions, never re-admit"
                 )
                 if len(pairs) < len(before):
                     sources[oracle.name] += 1
@@ -442,13 +447,13 @@ def _reference_domain(resolved, domains):
 
 
 def _box_pairs(da, db):
-    """The box test: P_g = D_a x D_b. Lemma 7's level-1 (O(1)) query."""
+    """The box test: P_g = D_a x D_b. The cheapest (O(1)) certificate."""
     return tuple((a, b) for a in sorted(da) for b in sorted(db))
 
 
-def _corollary15_l1_exclusion(origin, beta, bit_a, bit_b, pairs):
+def _l1_double_flip_exclusion(origin, beta, bit_a, bit_b, pairs):
     """
-    Corollary 15(b). Returns the tightened pair tuple, or None if the
+    The L1 double-flip exclusion. Returns the tightened pair tuple, or None if the
     exception does not apply.
 
     Under L1 the only corner of D_a x D_b that can fail to be attainable is
@@ -457,8 +462,8 @@ def _corollary15_l1_exclusion(origin, beta, bit_a, bit_b, pairs):
 
         ell_a <= beta,  ell_b <= beta,  ell_a + ell_b > beta.
 
-    Note this is the one place the norm matters: under Linf, Corollary 15(a)
-    says Pi_g = D_a x D_b unconditionally, so there is nothing to exclude and
+    Note this is the one place the norm matters: under Linf,
+    Pi_g = D_a x D_b unconditionally, so there is nothing to exclude and
     the box test is already exact.
     """
     la = origin.flip_cost[bit_a]
@@ -539,14 +544,14 @@ def reduced_node_values(gatenet, red, x):
 # ---------------------------------------------------------------------------
 # The vectorized reducer: one numpy step per LAYER, not per gate.
 #
-# Theorem 8 is four table lookups, so it should cost tens of nanoseconds per
+# Gate fixing is four table lookups, so it should cost tens of nanoseconds per
 # gate, not the ~8 us the reference implementation spends on frozensets,
 # sorted() and all()-over-generators. Everything below is the same reduction;
 # only the representation changed:
 #
 #   certified domain -> a 2-bit mask (bit v set iff v is possible)
 #   surviving pairs  -> a 4-bit mask (bit 2a+b set iff that corner survives)
-#   Theorem 8        -> CLASSIFY_TABLE[op, pairmask], one gather
+#   gate fixing      -> CLASSIFY_TABLE[op, pairmask], one gather
 #   op_g(P_g)        -> IMAGE_TABLE[op, pairmask], one gather
 #
 # Gates within a layer are independent -- their predecessors all live in
@@ -556,8 +561,8 @@ def reduced_node_values(gatenet, red, x):
 # eagerly: an alias always points at an already-RESOLVED root.
 #
 # Exact arithmetic is preserved by working in INTEGER MULTIPLES OF eta.
-# Every achievable distance is a multiple of eta (Remark 2), so every cost
-# and the budget become exact integers, and the Corollary 15 comparisons
+# Every achievable distance is a multiple of eta (clearlgn/grid.py), so every cost
+# and the budget become exact integers, and the pair-test comparisons
 # become integer comparisons -- no Fractions in the inner loop and no floats
 # anywhere.
 # ---------------------------------------------------------------------------
@@ -603,7 +608,7 @@ def _to_units(value, scale):
 
     NOT "how many eta-steps": eta divides every achievable DISTANCE, but the
     budget handed to the reducer need not itself lie on that grid -- the API
-    accepts any beta, and Theorem 8 is stated for any beta. So `scale` is the
+    accepts any beta, and the reduction is sound for any beta. So `scale` is the
     lcm of the grid denominator and the budget's own denominator, which makes
     every quantity in the comparison an exact integer without assuming
     anything about beta.
@@ -637,10 +642,10 @@ def reduce_network_vectorized(gatenet, layout, static, origin, beta, norm,
     eta = grid_gap(layout)
     n_inputs, n_gates, n_nodes = gatenet.n_inputs, gatenet.n_gates, gatenet.n_nodes
 
-    # -- input bits: certified domains from the isolated costs (Lemma 5) ----
+    # -- input bits: certified domains from the isolated costs -------------
     # Common denominator for the exact integer comparisons: the grid
     # denominator, widened by the budget's own if beta happens to sit off the
-    # grid (which the API permits even though Algorithm 1 never does it).
+    # grid (which the API permits even though the loop never does it).
     scale = eta.denominator
     if not is_inf(beta):
         scale = math.lcm(scale, Fraction(beta).denominator)
@@ -723,7 +728,7 @@ def reduce_network_vectorized(gatenet, layout, static, origin, beta, norm,
                 n_same_root += int(changed.sum())
                 sources["same_root"] += int(changed.sum())
 
-        # Corollary 15(b): the L1 double-flip exclusion, layer 1 only.
+        # The L1 double-flip exclusion, layer 1 only.
         if (use_layer1_pair_test and layer == 1 and norm == "l1"
                 and not is_inf(beta)):
             ok = (a < n_inputs) & (b < n_inputs)
